@@ -90,8 +90,6 @@ Every skill here follows [docs/STYLE.md](docs/STYLE.md). The short version:
 - Anything deterministic goes in a script: plain Node, no dependencies. Long reference material goes in `references/`.
 - Each skill is read-only or asks before it does anything you can't undo.
 
-[docs/ROADMAP.md](docs/ROADMAP.md) lists what's next.
-
 ## License
 
 MIT
