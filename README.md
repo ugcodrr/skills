@@ -20,6 +20,12 @@ For any other agent, [skills.sh](https://skills.sh) installs all of them or just
 npx skills add ugcodrr/skills
 ```
 
+Or paste this into your agent:
+
+```text
+Install the skills from https://github.com/ugcodrr/skills.
+```
+
 Or copy a folder from `skills/` into `~/.claude/skills/`, or your agent's skills folder, and edit it.
 
 ## Skills
