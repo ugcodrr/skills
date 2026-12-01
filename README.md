@@ -20,6 +20,12 @@ For any other agent, [skills.sh](https://skills.sh) installs all of them or just
 npx skills add ugcodrr/skills
 ```
 
+Or paste this into your agent:
+
+```text
+Install the skills from https://github.com/ugcodrr/skills.
+```
+
 Or copy a folder from `skills/` into `~/.claude/skills/`, or your agent's skills folder, and edit it.
 
 ## Skills
@@ -83,8 +89,6 @@ Every skill here follows [docs/STYLE.md](docs/STYLE.md). The short version:
 - The body is a procedure, not an essay. Steps, rules and one example of the output.
 - Anything deterministic goes in a script: plain Node, no dependencies. Long reference material goes in `references/`.
 - Each skill is read-only or asks before it does anything you can't undo.
-
-[docs/ROADMAP.md](docs/ROADMAP.md) lists what's next.
 
 ## License
 
