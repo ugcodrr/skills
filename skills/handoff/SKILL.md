@@ -1,60 +1,45 @@
 ---
 name: handoff
-description: Write a cold-start note for the current thread so another agent, or the user next week, can continue it without reading the conversation. Use it for /handoff, "write a handoff", "hand this off", "I'll pick this up later", "pass this to another agent", "write it up so a fresh thread can continue", "context is getting long", or before a thread is compacted or paused with work left. Not for "can I close this" (use settle) or checking whether claims hold (use receipts).
+description: Write a cold-start note or a paste-ready prompt from the current thread, so another agent or the user next week can continue without reading the conversation. Use it for /handoff, "write a handoff", "hand this off", "get to a stopping point", "I'll pick this up later", "draft a prompt to continue tomorrow", "context is getting long". Not for whether the thread can close (use settle) or launching several threads to build one feature (use split-threads).
 ---
 
 # Handoff
 
-Produce a note that lets someone with no access to this conversation continue the work within five minutes. Writing the note is the only change you make: don't fetch, push, commit or stop anything.
+Let someone who can't see this conversation continue the work within five minutes. Write the note and change nothing else: no fetch, push, commit or stopping of jobs.
 
 ## 1. Pull it out of the conversation
 
-Read the thread start to end, including any brief or prompt file the first message named.
+Read the whole thread and any brief it named. Collect:
 
-- **The goal**, as the user would say it, plus any later change to it.
-- **Decisions**, each with its reason in one clause and who made it (the user, or you on their behalf).
-- **Ruled out**: what was tried or considered and dropped, with the evidence that dropped it.
-- **Open questions**: asked and unanswered, or never asked but needed.
-- **The next step**: the one action you'd take now if you kept going.
+- the goal as the user would say it, with any later change to it
+- decisions, each with its reason and who made it (the user, or you for them)
+- what was ruled out, and the evidence that ruled it out, so nobody tries it again
+- open questions
+- the one action you'd take next
 
 ## 2. Check the live state
 
-Earlier messages go stale, so read the state now. For each repo or worktree the thread touched:
+Earlier messages go stale, so read the state now. For each repo or worktree touched: its path, branch, HEAD's full SHA, uncommitted files, this thread's stashes, whether the remote has HEAD (`git ls-remote --heads <remote> <branch>`, not tracking refs), the PR and whether its head is your commit, and background jobs still running with where their output lands.
 
-- `git rev-parse --show-toplevel`, `git branch --show-current` and `git rev-parse HEAD` (full SHA).
-- `git status --short` and `git stash list`.
-- `git log --oneline <default branch>..HEAD` for this branch's commits.
-- `git ls-remote --heads <remote> <branch>` to see whether the remote has HEAD, rather than trusting tracking refs.
-- `gh pr list --head <branch> --state all --json number,title,url,state,isDraft,reviewDecision,headRefOid`, and confirm the PR's head is your commit, not a same-named fork branch.
-- **What passes**: only checks that ran after the last change. If one is cheap (one test file, a typecheck), rerun it. Otherwise write "last passed at `<sha>`" or "not run". Use the `receipts` skill if it's installed.
-- **Background work** still running: what it is and where its output lands. Leave it running.
-
-A fact you couldn't read is written as unknown, not left out.
+Say a check passes only if it ran after the last change. Rerun a cheap one. Otherwise write "last passed at `<sha>`" or "not run". If you couldn't read a fact, write that it's unknown.
 
 ## 3. Write the note
 
-Use the sections in the example, in that order, and leave out an empty one.
+Follow the example's sections and leave out empty ones. Aim for under 40 lines.
 
-- Every state line carries its evidence: a SHA, or a command and its result. Give HEAD's full SHA once, and short SHAs after that.
-- Use absolute paths and full links. Never "the file we discussed" or "as above".
-- The next step is one concrete action with its file or command, never "continue the work".
-- Leave out the story of how you got here. Link long material instead of pasting it.
-- No secrets, tokens or private config values.
-- Aim for under 40 lines.
+- Uncommitted or unpushed work comes first under State, with the worktree that must not be removed.
+- Every state line carries its evidence: a SHA, or a command and its result.
+- Use absolute paths and full links, never "the file we discussed".
+- The next step names one concrete action with its file or command.
+- Link long material, skip the story of how you got here, and leave out secrets.
 
-Then read it once as a stranger. Rewrite any line that only makes sense if you were there.
+Then read it once as a stranger, and rewrite any line that only makes sense if you were there.
 
 ## 4. Put it where it survives
 
-1. Where the user said.
-2. Otherwise `.agents/handoff/<YYYY-MM-DD>-<slug>.md` in the main checkout (the first path `git worktree list` prints), not in a worktree that might be removed. The folder is working state: keep it out of git (a `.gitignore` of `*` inside it) unless the project tracks it.
-3. In chat when the user asked for that, or there's no repo.
+Use the place the user named. Otherwise write `.agents/handoff/<YYYY-MM-DD>-<slug>.md` in the main checkout (the first path `git worktree list` prints), since this worktree may be removed. Keep the folder out of git with a `.gitignore` of `*` inside it, unless the project tracks it.
 
-If work is uncommitted or unpushed, the note's State says so first, names the worktree, and says it must not be removed. Don't commit or push to make the note tidier. That's the user's call.
-
-Reply with the note's path (or the note itself, for chat) and one line on the next step.
-
-## Example
+Then reply with the path and a short prompt in a code block, ready to paste into a new chat: the next step as an instruction, the file to read first, and anything that must not be lost. If the reader is on another machine, or there's no repo, the block holds the whole note instead, since a file git ignores won't reach them.
 
 ```markdown
 # Handoff: retry failed webhook deliveries
