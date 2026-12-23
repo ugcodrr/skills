@@ -8,7 +8,7 @@ Design hillclimb on <the family: e.g. the profile cards | the settings pages>, f
 
 Work in <a new worktree from `origin/<default branch>` on the local branch `<type>/<name>` | `<worktree path>` on `<branch>` at `<full base SHA>`>. Run folder: `.agents/design-hillclimb/<date>-<family>/` in the main checkout. If its `progress.md` records a step, pick up from its next action.
 
-Method, judge, budget and cleanup: the design-hillclimb skill and its rubric (`references/rubric.md`).
+Method, judge, budget and cleanup: the design-hillclimb skill's `references/full-run.md` and `references/rubric.md`.
 
 ## Read first
 
