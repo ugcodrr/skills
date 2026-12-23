@@ -8,7 +8,7 @@ Fill every placeholder, including absolute paths for the bar, the draft and the 
 
 ```
 Review local branch <branch>, PR <k> of <n> in <stack>: <title>. Parent <parent SHA>, head <head SHA>. In your worktree, run git switch --detach <head SHA>, and review only <parent SHA>..<head SHA>.
-Hold it to <the bar at <absolute path to .agents/maintainer-bar.md> | the project's rules in AGENTS.md, CONTRIBUTING.md and CLAUDE.md>. <If maintainer-bar is installed: follow the cleanup limits, verification and reporting in <absolute path to maintainer-bar's references/reviewer-prompt.md>, and skip its GitHub steps.> Owner decisions override the bar: <decisions, or "none">.
+Hold it to the bar in <absolute path to .agents/maintainer-bar.md>. Follow the cleanup limits, verification and reporting in <absolute path to this skill's references/reviewer-prompt.md>, and skip its GitHub steps. Judge style against <default branch>, never the PR's own package or stack. Owner decisions override the bar: <decisions, or "none">.
 Commit only structure and appearance fixes, each as `fixup! <subject of the commit in this range that introduced the code>`. Report fixes that belong to another PR in the stack instead of making them. Don't amend, rebase, move branch refs or push.
 Run the self-review skill against <parent SHA> if it's installed, including your cleanup commits; otherwise the project's verify command.
 Write the description to <absolute draft path> and the details to <absolute report path>.
@@ -16,6 +16,8 @@ Return: the outcome; full SHAs of your HEAD and each fixup with the commit it ta
 ```
 
 ## Folding approved fixes
+
+If the `merge-train` skill is installed, its `fold-stack.mjs` folds these commits for you, including across branches joined by merges. Otherwise do it by hand, for branches rebased onto each other.
 
 The reviewer's `fixup!` commits sit on a detached HEAD in its worktree; worktrees share objects, so your checkout can use those SHAs directly. Fold only the ones the user approved.
 
@@ -29,7 +31,7 @@ The reviewer's `fixup!` commits sit on a detached HEAD in its worktree; worktree
 6. **Check the result.** For each branch, `git diff refs/backup/<timestamp>/<branch> <branch>` shows only the folded fixes for that branch and the ones below it, and `git range-diff <base>..refs/backup/<timestamp>/<top> <base>..<top>` shows which commits changed. For a branch you tracked with `refs/fold/<branch>`, run `git -C <its worktree> reset --keep refs/fold/<branch>` when that worktree is clean and no session is using it (otherwise ask the user), then `git update-ref -d refs/fold/<branch>`.
 7. **Undo, if the user wants the old stack back:** `git update-ref refs/heads/<branch> refs/backup/<timestamp>/<branch>` for each branch.
 
-Stacks joined by merges (each branch merged the one below instead of being rebased onto it) don't fold this way. Use the `merge-train` skill if it's installed; otherwise commit each fix on its own branch and merge it up.
+For branches joined by merges, commit each fix on its own branch and merge it up instead.
 
 ## Gotchas
 
