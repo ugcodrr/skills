@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Lists this repo's worktrees, local branches and temporary refs whose work is done or safe to drop, in
-// groups, with one delete command per group. Read-only: it deletes nothing. A group's command takes only its
-// safe items: never a dirty, locked, kept or recently touched worktree, a checked-out branch, or a branch
-// with commits no remote has, or a ref holding the only copy of a commit.
+// groups, with one delete command per group. It deletes nothing and changes no ref, though it may fetch a
+// merged PR's head commit to compare with. A group's command takes only its safe items: never a dirty, locked,
+// kept or recently touched worktree, a checked-out branch, a branch with commits no remote has, or a ref
+// holding the only copy of a commit.
 //
 //   node sweep.mjs                 one line per group, with its command
 //   node sweep.mjs --all           every item in every group
-//   node sweep.mjs --list <group>  the names the group's command takes, one per line (the commands pipe this)
+//   node sweep.mjs --list <group>  the names the group's command takes, one per line (-z: NUL-separated, for xargs -0)
 //
 // Run it from any checkout of the repo. Settings in .agents/worktree-sweep.json, all optional:
 //   { "recentDays": 3, "keep": ["<regex on a worktree path or branch name>"], "buildOutput": ["<regex on an ignored path>"],
@@ -18,7 +19,15 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 
-const { values: opts } = parseArgs({ options: { all: { type: "boolean", default: false }, list: { type: "string" } } });
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`sweep: ${error.message}`);
+  process.exit(2);
+});
+
+const { values: opts } = parseArgs({
+  options: { all: { type: "boolean", default: false }, list: { type: "string" }, z: { type: "boolean", short: "z", default: false } },
+});
 
 const fail = (message) => {
   console.error(`sweep: ${message}`);
@@ -153,9 +162,9 @@ const mergedReason = (sha, branch) => {
 let prIndex;
 function prsByHead() {
   if (!prIndex) {
-    const listed = spawnSync("gh", ["pr", "list", "--state", "all", "--limit", "1000", "--json", "number,state,headRefName,headRefOid,isCrossRepository"], { encoding: "utf8", maxBuffer: 64 << 20 });
+    const listed = spawnSync("gh", ["pr", "list", "--state", "all", "--limit", "1000", "--json", "number,state,headRefName,headRefOid,baseRefName"], { encoding: "utf8", maxBuffer: 64 << 20 });
     prIndex = new Map();
-    for (const pr of JSON.parse(listed.stdout || "[]").filter((pr) => !pr.isCrossRepository)) prIndex.set(pr.headRefName, [...(prIndex.get(pr.headRefName) ?? []), pr]);
+    for (const pr of JSON.parse(listed.stdout || "[]")) prIndex.set(pr.headRefName, [...(prIndex.get(pr.headRefName) ?? []), pr]);
   }
   return prIndex;
 }
@@ -164,19 +173,25 @@ function prsByHead() {
 function findMerged(sha, branch) {
   const ahead = Number(git("rev-list", "--count", `${base}..${sha}`));
   if (ahead === 0) return { ahead, reason: `no commits beyond ${defaultBranch}` };
-  if (lines(git("cherry", base, sha)).every((line) => line.startsWith("-"))) return { ahead, reason: "every patch is upstream (git cherry)" };
+  // git cherry skips merge commits, so it can't vouch for a branch whose merge carries its own changes
+  const hasMerges = Number(git("rev-list", "--count", "--merges", `${base}..${sha}`)) > 0;
+  if (!hasMerges && lines(git("cherry", base, sha)).every((line) => line.startsWith("-"))) return { ahead, reason: "every patch is upstream (git cherry)" };
   const merge = sh(["merge-tree", "--write-tree", base, sha], { allowFail: true });
   if (merge.status === 0 && merge.stdout.split("\n")[0] === baseTree) return { ahead, reason: `merging it into ${defaultBranch} changes nothing` };
   if (!branch || !hasGh) return { ahead, reason: "" };
   const prs = prsByHead().get(branch) ?? [];
-  for (const pr of prs.filter((pr) => pr.state === "MERGED")) {
+  // A stacked PR merged into its parent branch hasn't reached the default branch yet
+  for (const pr of prs.filter((pr) => pr.state === "MERGED" && pr.baseRefName === defaultBranch)) {
     // The PR's final head may not be fetched; fetching it by its PR ref writes only FETCH_HEAD
     if (sh(["cat-file", "-e", `${pr.headRefOid}^{commit}`], { allowFail: true }).status !== 0)
       sh(["fetch", "--quiet", remote, `refs/pull/${pr.number}/head`], { allowFail: true });
     if (isAncestor(sha, pr.headRefOid)) return { ahead, reason: `PR #${pr.number} merged` };
     return { ahead, reason: "", pr: `PR #${pr.number} merged, but the branch has commits after it` };
   }
-  return { ahead, reason: "", pr: prs[0] ? `PR #${prs[0].number} ${prs[0].state.toLowerCase()}` : "" };
+  const [latest] = prs;
+  if (!latest) return { ahead, reason: "", pr: "" };
+  const into = latest.baseRefName === defaultBranch ? "" : ` (into ${latest.baseRefName})`;
+  return { ahead, reason: "", pr: `PR #${latest.number} ${latest.state.toLowerCase()}${into}` };
 }
 
 const groups = [];
@@ -214,7 +229,7 @@ if (!opts.list || opts.list.startsWith("worktrees/")) {
     takes: removable && !heldBack(w),
   });
   const isDirty = (w) => Boolean(w.error || w.changes || w.ignored?.length);
-  const removeCommand = (id) => `node ${self} --list ${id} | xargs -I{} git -C ${repoArg} worktree remove {}`;
+  const removeCommand = (id) => `node ${self} -z --list ${id} | xargs -0 -I{} git -C ${repoArg} worktree remove {}`;
   const worktreeGroups = [
     ["worktrees/merged", "clean, and its work is in the default branch", (w) => !isDirty(w) && w.reason, removeCommand("worktrees/merged")],
     ["worktrees/unmerged", "clean, not merged; its branch or a remote keeps every commit", (w) => !isDirty(w) && !w.reason && !w.orphaned, removeCommand("worktrees/unmerged")],
@@ -263,7 +278,7 @@ if (!opts.list || opts.list.startsWith("branches/")) {
   }
   for (const [id, { title, items }] of branchGroups) {
     if (items.length === 0) continue;
-    const command = id === "branches/unpushed" ? "none: push it, or keep it" : `node ${self} --list ${id} | xargs git -C ${repoArg} branch -D`;
+    const command = id === "branches/unpushed" ? "none: push it, or keep it" : `node ${self} -z --list ${id} | xargs -0 git -C ${repoArg} branch -D --`;
     groups.push({ id, title, kind: "Branches", header: ["branch", "commit", "commits", "why", "held back"], items, command });
   }
 }
@@ -294,7 +309,7 @@ if (!opts.list || opts.list.startsWith("refs/")) {
       header: ["ref", "commit", "commit kept"],
       items,
       command: temp
-        ? `node ${self} --list ${id} | xargs -n 1 git -C ${repoArg} update-ref -d`
+        ? `node ${self} -z --list ${id} | xargs -0 -n 1 git -C ${repoArg} update-ref -d`
         : "none: another tool may own these; add the prefix to tempRefs in the settings if you know it's a leftover",
     });
   }
@@ -303,7 +318,7 @@ if (!opts.list || opts.list.startsWith("refs/")) {
 if (opts.list) {
   const group = groups.find(({ id }) => id === opts.list);
   if (!group) fail(`no group ${opts.list}; run it without --list to see them`);
-  for (const item of group.items.filter((item) => item.takes)) console.log(item.name);
+  for (const item of group.items.filter((item) => item.takes)) process.stdout.write(`${item.name}${opts.z ? "\0" : "\n"}`);
   process.exit(0);
 }
 
