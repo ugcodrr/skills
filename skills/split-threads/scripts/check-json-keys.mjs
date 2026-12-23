@@ -10,12 +10,12 @@
 //
 // --base takes the base locale's file (its sibling .json files are the other locales) or its folder
 // (sibling folders are the other locales, compared file by file: locales/fr/app.json with locales/en/app.json).
-// --resolve rewrites files in place: it keeps both sides' lines, keeps a line both sides added only once,
-// and drops a diff3 base section. When that doesn't parse (both sides added nested objects at the same
-// spot, say), it leaves the file and its markers alone. Read `git diff` before you stage the result.
+// --resolve rewrites files in place with both sides' keys, merging objects both sides added to. A key set to
+// two values keeps both lines and is reported as set twice. When it can't do that without moving or losing a
+// key, it leaves the file and its markers alone. Read `git diff` before you stage the result.
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize, relative } from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 
 process.on("uncaughtException", (error) => fail(error.message));
 
@@ -95,13 +95,11 @@ function checkFile(file) {
   if (/^<<<<<<< /m.test(text)) {
     const markerLine = lineOf(text, text.search(/^<<<<<<< /m));
     if (!options.resolve) return report(file, markerLine, "conflict markers; rerun with --resolve to keep both sides");
-    const { lines, conflicts } = keepBothSides(text.split("\n"));
-    const resolved = fixCommas(lines).join("\n");
-    try {
-      JSON.parse(resolved);
-    } catch {
-      return report(file, markerLine, "keeping both sides doesn't give valid JSON here; resolve it by hand (file left as it was)");
+    const resolved = resolveConflicts(text);
+    if (resolved === undefined) {
+      return report(file, markerLine, "can't keep both sides here without moving or losing a key; resolve it by hand (file left as it was)");
     }
+    const conflicts = text.match(/^<<<<<<< /gm).length;
     text = resolved;
     writeFileSync(file, text);
     console.log(`${relative(".", file)}  kept both sides of ${conflicts} conflict(s)`);
@@ -119,26 +117,73 @@ function lineOf(text, index) {
   return text.slice(0, index).split("\n").length;
 }
 
-// A line both sides added (the comma on what used to be the last key, say) is kept once.
-function keepBothSides(lines) {
-  const out = [];
+// Merging lines keeps the file's formatting but can move a key into the wrong object and still parse, so
+// its result counts only when it holds the same data as merging the two sides' parsed objects.
+function resolveConflicts(text) {
+  const { ours, theirs, both } = splitSides(text.split(/\r?\n/));
+  const oursText = fixCommas(ours).join("\n");
+  const mine = tryParse(oursText);
+  const other = tryParse(fixCommas(theirs).join("\n"));
+  if (!isObject(mine) || !isObject(other)) return undefined;
+  const { value: merged, clashes } = mergeObjects(mine, other);
+  const byLines = fixCommas(both).join("\n");
+  if (isDeepStrictEqual(tryParse(byLines), merged)) return byLines;
+  // Reprinting is safe only when it wouldn't also reformat the rest of the file
+  const indent = /^([ \t]+)"/m.exec(text)?.[1] ?? "  ";
+  const reprints = JSON.stringify(mine, null, indent) === oursText.trimEnd();
+  return clashes === 0 && reprints ? `${JSON.stringify(merged, null, indent)}\n` : undefined;
+}
+
+function tryParse(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// A key set to two different values takes theirs, as JSON.parse does with the repeated line, and counts as a clash
+function mergeObjects(ours, theirs) {
+  const value = { ...ours };
+  let clashes = 0;
+  for (const [key, theirValue] of Object.entries(theirs)) {
+    if (isObject(ours[key]) && isObject(theirValue)) {
+      const nested = mergeObjects(ours[key], theirValue);
+      value[key] = nested.value;
+      clashes += nested.clashes;
+      continue;
+    }
+    if (Object.hasOwn(ours, key) && !isDeepStrictEqual(ours[key], theirValue)) clashes++;
+    value[key] = theirValue;
+  }
+  return { value, clashes };
+}
+
+// A line both sides added (the comma on what used to be the last key, say) is kept once in `both`.
+function splitSides(lines) {
+  const sides = { ours: [], theirs: [], both: [] };
   let section = null;
-  let ours = new Set();
-  let conflicts = 0;
+  let added = new Set();
   for (const line of lines) {
     if (line.startsWith("<<<<<<< ")) {
       section = "ours";
-      ours = new Set();
-      conflicts++;
+      added = new Set();
     } else if (section && line.startsWith("||||||| ")) section = "base";
     else if (section && line === "=======") section = "theirs";
     else if (section && line.startsWith(">>>>>>> ")) section = null;
-    else if (section === "ours") {
-      ours.add(line.replace(/,+$/, ""));
-      out.push(line);
-    } else if (section === null || (section === "theirs" && !ours.has(line.replace(/,+$/, "")))) out.push(line);
+    else if (section !== "base") {
+      const bare = line.replace(/,+$/, "");
+      if (section !== "theirs") sides.ours.push(line);
+      if (section !== "ours") sides.theirs.push(line);
+      if (section === "ours") added.add(bare);
+      if (section !== "theirs" || !added.has(bare)) sides.both.push(line);
+    }
   }
-  return { lines: out, conflicts };
+  return sides;
 }
 
 function fixCommas(lines) {
