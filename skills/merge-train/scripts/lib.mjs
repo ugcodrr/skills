@@ -2,7 +2,11 @@
 // the remote that points at it, its default branch, the settings file and the state folder.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
+
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => fail(error.message));
 
 const script = basename(process.argv[1] ?? "merge-train", ".mjs");
 
@@ -75,6 +79,9 @@ export function ensureStateDir(dir) {
   const ignore = join(dir, ".gitignore");
   if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
 }
+
+// Not the system temp folder: it can be a small tmpfs, and a verify's install and build fill it
+export const scratchWorktree = (name) => join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "merge-train", name);
 
 export const readState = (dir) => {
   const path = join(dir, "state.json");

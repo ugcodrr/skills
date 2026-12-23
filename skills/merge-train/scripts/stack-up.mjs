@@ -10,17 +10,17 @@
 //   <pr>         the PR that just changed; only the user's own PRs above it are pushed to
 //   --verify     the project's verify command (default: "verify" in .agents/merge-train.json)
 //   --no-verify  skip it, only when it just passed on these same merged trees
-//   --link       after the push, link the chain as a GitHub stack with `gh stack link` (github/gh-stack)
+//   --link       after the push, link the chain as a GitHub stack with `gh stack link` (github/gh-stack). At a
+//                fork it links the straight chain through the child already in the parent's stack, else the
+//                longest, and lists the side branches it left out
 //
 // It stops at the first conflict. With --push it still verifies and pushes the clean merges below it, so the
 // conflicting level can be merged by hand against the pushed parent. Exits 0 when done, 1 on a conflict, a failed
-// verify or a PR that isn't the user's, 2 when it couldn't check.
+// verify, a refused link or a PR that isn't the user's, 2 when it couldn't check.
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { fail, gh, git, isAncestor, login, repoContext, sh, short } from "./lib.mjs";
+import { fail, gh, git, isAncestor, login, repoContext, scratchWorktree, sh, short } from "./lib.mjs";
 
 const { values: opts, positionals } = parseArgs({
   allowPositionals: true,
@@ -35,7 +35,7 @@ const { values: opts, positionals } = parseArgs({
 const start = Number(positionals[0]?.replace(/^#/, ""));
 if (positionals.length !== 1 || !Number.isInteger(start) || start <= 0) fail("usage: stack-up.mjs <pr> [--push] [--verify '<command>' | --no-verify] [--link]");
 
-const { repo, remote, settings } = repoContext();
+const { repo, remote, defaultBranch, settings } = repoContext();
 const verify = opts["no-verify"] ? undefined : (opts.verify ?? settings.verify);
 if (opts.push && !opts["no-verify"] && !verify)
   fail(`no verify command: pass --verify '<command>' (read it from the project's AGENTS.md, CONTRIBUTING.md or package.json) or set "verify" in .agents/merge-train.json`);
@@ -43,8 +43,9 @@ const me = login();
 
 const open = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "500", "--json", "number,title,headRefName,baseRefName,author,isCrossRepository");
 const sameRepo = open.filter((pr) => !pr.isCrossRepository);
-const byBranch = new Map(sameRepo.map((pr) => [pr.headRefName, pr]));
-const above = (pr) => sameRepo.filter((other) => other.baseRefName === pr.headRefName);
+const byBranch = new Map(sameRepo.filter((pr) => pr.headRefName !== defaultBranch).map((pr) => [pr.headRefName, pr]));
+// PRs into the default branch aren't stacked on a release PR whose head is that branch
+const above = (pr) => (pr.headRefName === defaultBranch ? [] : sameRepo.filter((other) => other.baseRefName === pr.headRefName));
 
 const first = open.find((pr) => pr.number === start);
 if (!first) fail(`#${start} isn't an open PR in ${repo}`);
@@ -55,12 +56,9 @@ for (let pr = byBranch.get(first.baseRefName); pr && !below.includes(pr); pr = b
 
 // Every PR above <pr>, parents before children. A PR with two PRs on top makes it a tree
 const merges = [];
-let forked = false;
 for (const queue = [first]; queue.length > 0; ) {
   const parent = queue.shift();
-  const children = above(parent);
-  if (children.length > 1) forked = true;
-  for (const child of children) {
+  for (const child of above(parent)) {
     merges.push({ parent, child });
     queue.push(child);
   }
@@ -109,7 +107,7 @@ const conflictReport = () => {
   console.log(`\n${label(merge)}: the merge conflicts in\n${files.map((file) => `  ${file}`).join("\n")}`);
   console.log(
     `Merge it by hand in a checkout of ${merge.child.headRefName}, after the merges below it are pushed:\n` +
-      `  git fetch ${remote} && git merge ${remote}/${merge.parent.headRefName}\n` +
+      `  git fetch ${remote} && git merge --no-ff -m "Merge branch '${merge.parent.headRefName}' into ${merge.child.headRefName}" ${remote}/${merge.parent.headRefName}\n` +
       "  resolve, then git commit --no-edit --cleanup=strip, run the verify command, and push with the same OK.\n" +
       `Then run stack-up.mjs ${merge.child.number} for the PRs above it.`,
   );
@@ -123,11 +121,11 @@ if (!opts.push) {
 }
 
 if (done.length > 0 && verify) {
-  const temp = join(tmpdir(), `stack-up-${repo.replace("/", "-")}-${start}`);
+  const temp = scratchWorktree(`stack-up-${repo.replace("/", "-")}-${start}`);
   if (existsSync(temp)) fail(`${temp} is left from an earlier run. Look at it, remove it with \`git worktree remove --force ${temp}\`, then rerun.`);
   git("worktree", "add", "--quiet", "--detach", temp, done[0].sha);
   for (const { pr, sha } of done) {
-    sh("git", ["-C", temp, "checkout", "--quiet", "--detach", sha]);
+    sh("git", ["-C", temp, "checkout", "--quiet", "--force", "--detach", sha]);
     console.log(`\nVerify on #${pr.number} ${pr.headRefName} at ${short(sha)}: ${verify}`);
     if (spawnSync(verify, { cwd: temp, shell: true, stdio: "inherit" }).status !== 0) {
       const unpushed = done.map(({ pr, sha }) => `  #${pr.number} ${pr.headRefName}: ${sha}`).join("\n");
@@ -152,13 +150,52 @@ if (conflict) {
   process.exit(1);
 }
 
-const chain = [...below, first];
-for (let pr = first; above(pr).length === 1; ) chain.push((pr = above(pr)[0]));
-const numbers = chain.map((pr) => pr.number).join(" ");
-const hasGhStack = () => sh("gh", ["stack", "--help"], { allowFail: true }).status === 0;
-if (forked) console.log("\nNot linking: a PR in the stack has two PRs on top, so link each chain by hand with gh stack link <bottom pr> ... <top pr>.");
-else if (opts.link) {
-  // PR numbers, not branch names: given branches, gh stack link pushes them and opens PRs for any without one
-  const link = sh("gh", ["stack", "link", ...chain.map((pr) => String(pr.number))], { allowFail: true });
-  console.log(`\ngh stack link ${numbers}: ${(link.stdout + link.stderr).trim() || `exit ${link.status}`}`);
-} else if (hasGhStack()) console.log(`\nIf these PRs are a GitHub stack, link them: gh stack link ${numbers} (or rerun with --link). Never pass --open.`);
+if (opts.link || sh("gh", ["stack", "--help"], { allowFail: true }).status === 0) {
+  const { chain, sides } = stackChain(below[0] ?? first);
+  const numbers = chain.map((pr) => pr.number).join(" ");
+  if (sides.length > 0)
+    console.log(
+      `\nSide branches left out of the GitHub stack: ${sides.map(({ pr, on }) => `#${pr.number} on #${on.number}`).join(", ")}. ` +
+        `Don't link them: linking a side chain retargets its bottom PR to ${defaultBranch}.`,
+    );
+  if (!chain.includes(first)) console.log(`\nNot linking: #${start} is on a side branch. The stack's chain is ${chain.map((pr) => `#${pr.number}`).join(" ")}.`);
+  else if (chain.length < 2) console.log("\nNot linking: it's a single PR, not a stack.");
+  else if (opts.link) {
+    // PR numbers, not branch names: given branches, gh stack link pushes them and opens PRs for any without one
+    const link = sh("gh", ["stack", "link", ...chain.map((pr) => String(pr.number))], { allowFail: true });
+    console.log(`\ngh stack link ${numbers}: ${(link.stdout + link.stderr).trim() || `exit ${link.status}`}`);
+    if (link.status !== 0) process.exitCode = 1;
+  } else console.log(`\nIf these PRs are a GitHub stack, link them: gh stack link ${numbers} (or rerun with --link). Never pass --open.`);
+}
+
+// The straight chain from <root> to link. At a fork it follows the child already in the parent's GitHub stack,
+// else the child with the longest chain above it. The other children are side branches.
+function stackChain(root) {
+  const tree = [root];
+  for (let i = 0; i < tree.length; i++) tree.push(...above(tree[i]));
+
+  const [owner, name] = repo.split("/");
+  const fields = tree.map((pr) => `p${pr.number}: pullRequest(number: ${pr.number}) { stack { number } }`).join(" ");
+  const query = `{ repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { ${fields} } }`;
+  // Without GitHub stacks the field doesn't exist, so every fork follows the longest chain
+  const result = sh("gh", ["api", "graphql", "-f", `query=${query}`], { allowFail: true });
+  const stacks = result.status === 0 ? JSON.parse(result.stdout).data.repository : {};
+  const stackOf = (pr) => stacks[`p${pr.number}`]?.stack?.number;
+
+  const heights = new Map();
+  const height = (pr) => {
+    if (!heights.has(pr.number)) heights.set(pr.number, 1 + Math.max(0, ...above(pr).map(height)));
+    return heights.get(pr.number);
+  };
+
+  const chain = [root];
+  const sides = [];
+  for (let pr = root; above(pr).length > 0; ) {
+    const children = above(pr).toSorted((a, b) => height(b) - height(a) || a.number - b.number);
+    const stacked = children.find((child) => stackOf(child) !== undefined && (stackOf(pr) === undefined || stackOf(child) === stackOf(pr)));
+    const next = stacked ?? children[0];
+    sides.push(...children.filter((child) => child !== next).map((child) => ({ pr: child, on: pr })));
+    chain.push((pr = next));
+  }
+  return { chain, sides };
+}
