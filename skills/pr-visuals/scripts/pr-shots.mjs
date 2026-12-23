@@ -4,7 +4,7 @@
 // animations off, and frames each pair side by side (or stacked, when that's too wide) in one PNG.
 //
 //   node pr-shots.mjs [--pr <n>] [--base <ref|dir>] [--head <ref|dir>] [--only <name>]...
-//                     [--no-build] [--reframe] [--out <dir>]
+//                     [--no-build] [--no-marks] [--reframe] [--out <dir>]
 //
 //   --pr        a GitHub PR: its branches come from gh, and files go to .agents/pr-visuals/<n>/
 //               Without it: the head is this checkout, the base its merge-base with the default
@@ -12,6 +12,8 @@
 //   --base, --head  a ref or a directory, instead of those defaults
 //   --only      capture just this shot (repeatable)
 //   --no-build  skip the build on both sides
+//   --no-marks  don't outline what changed. By default a pair gets outlines, dashed on Before and solid on
+//               After, unless the changes cover over 30% of it or need more than 8 boxes
 //   --reframe   redraw the frames from the saved captures; no checkouts, build, server or capture
 //   --out       the folder that holds shots.json and gets the images
 //
@@ -32,6 +34,12 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`pr-shots: ${error.message}`);
+  process.exit(2);
+});
 
 const SCALE = 2;
 const ROW_MAX_WIDTH = 1900;
@@ -60,7 +68,7 @@ body{font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,
 .body{display:flex}
 .body.column{flex-direction:column}
 .body.row{flex-direction:row;align-items:flex-start}
-.side{display:flex;flex-direction:column;align-items:flex-start;padding:12px 16px 16px}
+.side{position:relative;display:flex;flex-direction:column;align-items:flex-start;padding:12px 16px 16px}
 .body.row>.side{align-self:stretch}
 .label{margin:2px 0 10px;font-size:12px;font-weight:600;color:#9a9ba1}
 .label.before{color:#ff8a8e}
@@ -70,7 +78,14 @@ body{font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,
 .body.row>.divider{width:1px;align-self:stretch}
 .px-box{display:block;overflow:hidden;border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,.06)}
 .px{display:block;transform-origin:0 0;image-rendering:pixelated}
+.change-mark{position:absolute;border:1.5px solid #fbbf24;border-radius:5px;box-shadow:0 0 0 1px rgba(0,0,0,.6),inset 0 0 0 1px rgba(0,0,0,.6);pointer-events:none}
+.change-mark.before{border-style:dashed}
 `;
+// A change spread over more of the pair than this is a new layout, not a few edits
+const MARK_MAX_SHARE = 0.3;
+const MARK_MAX_BOXES = 8;
+// Two builds can draw the same gradient or shadow a level or two apart
+const MARK_TOLERANCE = 8;
 
 const { values: opts } = parseArgs({
   options: {
@@ -79,6 +94,7 @@ const { values: opts } = parseArgs({
     head: { type: "string" },
     only: { type: "string", multiple: true },
     "no-build": { type: "boolean", default: false },
+    "no-marks": { type: "boolean", default: false },
     reframe: { type: "boolean", default: false },
     out: { type: "string" },
   },
@@ -206,6 +222,8 @@ async function captureAll() {
     try {
       for (const shot of sideShots) {
         console.error(`pr-shots: ${tone} ${shot.name}`);
+        // An image left from an earlier run would pass for this one if the capture fails
+        for (const stale of [rawPath(tone, shot), join(out, `${shot.name}.png`)]) rmSync(stale, { force: true });
         side.captures[shot.name] = await capture(shot, tone, side.dir, server?.url).catch((error) => ({ error: error.message.split("\n")[0] }));
       }
     } finally {
@@ -294,11 +312,14 @@ function prepareWorktree(name, commit) {
   const marker = join(cacheDir(), `${name}.setup`);
   if (!existsSync(dir)) {
     console.error(`pr-shots: creating the ${name} worktree at ${dir}`);
+    // Left over from a worktree someone removed, it would skip setup in the new one
+    rmSync(marker, { force: true });
     // --force: git refuses a path it still has registered after someone deleted the folder by hand
     git(repo, "worktree", "add", "--force", "--quiet", "--detach", dir, commit);
-  } else if (tryGit(dir, "rev-parse", "HEAD") !== commit) {
+  } else {
+    if (!tryGit(dir, "rev-parse", "--git-dir")) stop(`${dir} exists but isn't a worktree; remove it and rerun`);
     if (dirty(dir)) stop(`${dir} has local changes; clean it up first`);
-    git(dir, "checkout", "--quiet", "--detach", commit);
+    if (tryGit(dir, "rev-parse", "HEAD") !== commit) git(dir, "checkout", "--quiet", "--detach", commit);
   }
   if (settings.setup && !(existsSync(marker) && readFileSync(marker, "utf8") === commit)) {
     console.error(`pr-shots: setting up the ${name} worktree`);
@@ -374,6 +395,10 @@ function kill(child) {
   }
 }
 
+function rawPath(tone, shot) {
+  return join(out, "raw", tone, `${shot.name}.png`);
+}
+
 function settingsFor(shot, tone) {
   return { ...defaults, ...shot, ...shot[tone === "before" ? "before" : "after"] };
 }
@@ -403,21 +428,29 @@ async function capture(shot, tone, dir, serverUrl) {
       };
     }, seed);
     const page = await context.newPage();
-    await page.goto(url, { waitUntil: "load", timeout: 60_000 });
+    const response = await page.goto(url, { waitUntil: "load", timeout: 60_000 });
+    if (response && response.status() >= 400) console.warn(`pr-shots: ${tone} ${shot.name}: ${s.path} answered ${response.status()}`);
     await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
     await settle(page, s.wait);
-    for (const action of s.prep ?? []) await act(page, action);
+    for (const action of s.prep ?? []) await naming(JSON.stringify(action), act(page, action));
     if (s.prep?.length) await settle(page, s.wait);
 
-    const file = join(out, "raw", tone, `${shot.name}.png`);
+    const file = rawPath(tone, shot);
     mkdirSync(dirname(file), { recursive: true });
     const options = { path: file, animations: "disabled", caret: "hide" };
-    if (s.selector) await page.locator(s.selector).first().screenshot(options);
+    if (s.selector) await naming(s.selector, page.locator(s.selector).first().screenshot(options));
     else await page.screenshot({ ...options, fullPage: Boolean(s.fullPage) });
     return { file };
   } finally {
     await context.close();
   }
+}
+
+/** Playwright's first error line is only "Timeout exceeded", so put what it was waiting for in front */
+function naming(what, step) {
+  return step.catch((error) => {
+    throw new Error(`${what}: ${error.message}`);
+  });
 }
 
 async function settle(page, wait = 300) {
@@ -462,7 +495,7 @@ async function frame(shot) {
   const raw = (tone) => {
     const saved = sides[tone === "before" ? "base" : "head"]?.captures[shot.name];
     if (saved) return saved;
-    const file = join(out, "raw", tone, `${shot.name}.png`);
+    const file = rawPath(tone, shot);
     return existsSync(file) ? { file } : { error: `no saved ${tone} capture; run without --reframe` };
   };
   const after = raw("after");
@@ -485,6 +518,7 @@ async function frame(shot) {
   const page = await browser.newPage({ viewport: { width: 4000, height: 2000 }, deviceScaleFactor: SCALE });
   try {
     await page.setContent(html, { waitUntil: "load" });
+    if (before && !opts["no-marks"]) await markChanges(page);
     const size = await page.evaluate(async () => {
       await document.fonts.ready;
       const root = document.querySelector("#root");
@@ -502,11 +536,108 @@ async function frame(shot) {
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     const png = join(out, `${shot.name}.png`);
     await page.screenshot({ path: png, omitBackground: true });
-    const same = before !== undefined && readFileSync(before.file).equals(readFileSync(after.file));
-    return { shot, png, same };
+    return { shot, png, same: looksSame(shot) };
   } finally {
     await page.close();
   }
+}
+
+function looksSame(shot) {
+  const [before, after] = [rawPath("before", shot), rawPath("after", shot)];
+  return shot.only !== "after" && existsSync(before) && existsSync(after) && readFileSync(before).equals(readFileSync(after));
+}
+
+// Outlines the regions that differ between the two captures, on both panels, both aligned at the top left
+async function markChanges(page) {
+  await page.evaluate(
+    async ({ scale, maxShare, maxBoxes, tolerance }) => {
+      const images = [...document.querySelectorAll(".px-box > img")];
+      if (images.length !== 2) return;
+      await Promise.all(images.map((image) => image.decode()));
+      const width = Math.max(...images.map((image) => image.naturalWidth));
+      const height = Math.max(...images.map((image) => image.naturalHeight));
+      const [a, b] = images.map((image) => {
+        const context = new OffscreenCanvas(width, height).getContext("2d");
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, width, height).data;
+      });
+
+      const step = 8 * scale;
+      const columns = Math.ceil(width / step);
+      const rows = Math.ceil(height / step);
+      const cells = new Map();
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4;
+          let delta = 0;
+          for (let c = 0; c < 4; c++) delta = Math.max(delta, Math.abs(a[i + c] - b[i + c]));
+          if (delta <= tolerance) continue;
+          const cell = Math.floor(y / step) * columns + Math.floor(x / step);
+          const box = cells.get(cell);
+          if (box) {
+            box[0] = Math.min(box[0], x);
+            box[1] = Math.min(box[1], y);
+            box[2] = Math.max(box[2], x);
+            box[3] = Math.max(box[3], y);
+          } else cells.set(cell, [x, y, x, y]);
+        }
+      }
+      if (cells.size === 0 || cells.size > columns * rows * maxShare) return;
+
+      // Cells up to one empty cell apart join one region, so a changed line of text gets one box
+      const regions = [];
+      const seen = new Set();
+      for (const start of cells.keys()) {
+        if (seen.has(start)) continue;
+        seen.add(start);
+        const queue = [start];
+        const region = [...cells.get(start)];
+        while (queue.length > 0) {
+          const cell = queue.pop();
+          const box = cells.get(cell);
+          region[0] = Math.min(region[0], box[0]);
+          region[1] = Math.min(region[1], box[1]);
+          region[2] = Math.max(region[2], box[2]);
+          region[3] = Math.max(region[3], box[3]);
+          const [cx, cy] = [cell % columns, Math.floor(cell / columns)];
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              const next = (cy + dy) * columns + cx + dx;
+              if (cx + dx < 0 || cx + dx >= columns || seen.has(next) || !cells.has(next)) continue;
+              seen.add(next);
+              queue.push(next);
+            }
+          }
+        }
+        regions.push(region);
+      }
+      if (regions.length > maxBoxes) return;
+
+      images.forEach((image, index) => {
+        const box = image.parentElement;
+        const [w, h] = [image.naturalWidth, image.naturalHeight];
+        for (const [x0, y0, x1, y1] of regions) {
+          if (x0 >= w || y0 >= h) continue;
+          const padX = 4 + ((x1 + 1 - x0) / scale) * 0.025;
+          const padY = 4 + ((y1 + 1 - y0) / scale) * 0.025;
+          const left = x0 / scale - padX;
+          const top = y0 / scale - padY;
+          const right = x1 + 1 > w ? w / scale : (x1 + 1) / scale + padX;
+          const bottom = y1 + 1 > h ? h / scale : (y1 + 1) / scale + padY;
+          const mark = document.createElement("div");
+          mark.className = index === 0 ? "change-mark before" : "change-mark";
+          Object.assign(mark.style, {
+            left: `${box.offsetLeft + left}px`,
+            top: `${box.offsetTop + top}px`,
+            width: `${right - left}px`,
+            height: `${bottom - top}px`,
+          });
+          box.parentElement.append(mark);
+        }
+      });
+    },
+    { scale: SCALE, maxShare: MARK_MAX_SHARE, maxBoxes: MARK_MAX_BOXES, tolerance: MARK_TOLERANCE },
+  );
 }
 
 /** The branch an earlier run's README recorded for a side, for --reframe */
@@ -529,8 +660,7 @@ function writeReadme() {
   for (const shot of allShots) {
     const png = join(out, `${shot.name}.png`);
     if (!existsSync(png)) continue;
-    const same = results.find((result) => result.shot === shot)?.same;
-    lines.push(`## ${shot.name}`, "", `\`${shot.path}\`${same ? " (looks the same before and after)" : ""}`, "", `![${shot.name}](${shot.name}.png)`, "");
+    lines.push(`## ${shot.name}`, "", `\`${shot.path}\`${looksSame(shot) ? " (looks the same before and after)" : ""}`, "", `![${shot.name}](${shot.name}.png)`, "");
   }
   writeFileSync(join(out, "README.md"), lines.join("\n"));
 }
