@@ -1,27 +1,19 @@
 ---
 name: diff-proof
-description: Prove what a branch changes in a program's output. It runs the same commands on base and head and reports what's identical, what differs and by how much, plus timings a PR can quote. Use it for refactors and dependency bumps that should change nothing, before a perf number goes in a PR, and for "prove it's identical", "did this change the output", "show before/after", "pixel diff", "measure this PR" or "is it faster". Not for UI screenshots (pr-visuals) or finding slow code (perf-review).
+description: Prove what a branch changes in a program's output. It runs the same commands on base and head and reports what's identical, what differs and by how much, plus timings a PR can quote. Use it for refactors and dependency bumps that should change nothing, and for "compare this PR vs main", "ensure no regressions", "prove it's identical", "did this change the output", "benchmark this PR", "is it faster". Not for UI screenshots (use pr-visuals) or finding slow code (use perf-review).
 ---
 
 # Diff proof
 
-Answer one question with evidence: what does this branch change in what the program produces? One script builds both sides, runs the same probes through each, and writes a report you can quote. Use it instead of a one-off compare script, and instead of switching branches in the user's checkout.
+Answer one question with evidence: what does this branch change in what the program produces? One script builds both sides, runs the same probes through each, and writes a report you can quote. An intended difference is fine. The run is there to catch the ones nobody meant.
 
-It's a report, not a gate. An intended difference is fine when the PR means it and says so. The run is there to catch the differences nobody meant.
-
-## Rules
-
-- Never switch branches or stash in the user's checkout. Refs get worktrees.
-- The script only builds and runs probes. Don't push, post or edit a PR from here. Anything public stays with the user.
-- Remove the worktrees under `~/.cache/diff-proof/` (`git worktree remove`) only when the user says they're done with the project.
+Leave the user's checkout alone: no switching branches, stashing or staging. The script gives the base its own worktree. Don't push, post or edit a PR from here.
 
 ## 1. Check the probes
 
-Probes are the commands both sides run, with a `kind` of `text`, `json`, `files` or `timing`. They live in `.agents/diff-proof.json` at the repo root, shaped like `references/diff-proof.json`. Read `references/probes.md` before you write or change one.
+Probes are commands both sides run, each `text`, `json`, `files` or `timing`. They live in `.agents/diff-proof.json`, shaped like `references/diff-proof.json`. Read `references/probes.md` before you write or change one, including when the file doesn't exist yet.
 
-1. No file: write it. The script exits 2 without one.
-2. List what the branch touches (`git diff --stat <base>`) and check that at least one probe runs that code. If none does, "identical" proves nothing, so add a probe first.
-3. A perf claim needs a `timing` probe. Add one if there's none.
+At least one probe has to run the code the branch touches (`git diff --stat <base>`), or "identical" shows nothing. A perf claim needs a `timing` probe.
 
 ## 2. Run it
 
@@ -31,12 +23,9 @@ From the branch's checkout:
 node <this skill's folder>/scripts/diff-proof.mjs [--base <ref|dir>] [--head <ref|dir>] [--probes a,b] [--no-build] [--out <dir>]
 ```
 
-- The head defaults to this checkout, uncommitted and untracked changes included (the report says so). Don't stage, commit or stash anything in it.
-- The base defaults to the head's merge-base with the default branch (`origin/HEAD`, else `main` or `master`), after a quiet fetch. For a stacked branch, pass its parent as `--base origin/<parent branch>`, or the parent's changes count too.
-- A ref gets a detached worktree under `~/.cache/diff-proof/<repo>-<id>/` (or `$XDG_CACHE_HOME`), reused across runs. The first run creates it and runs `setup`, which takes as long as a fresh clone's install, so run it in the background. Later runs only build.
-- Outputs and `report.md` go to `<tmp>/diff-proof/<repo>/<head>-vs-<base>/`, one folder per probe with each side's stdout, stderr and files.
-- Exit 0: every compared probe is identical. 1: something differs. 2: it couldn't check (no config, a failed setup or build, a probe killed or printing bad JSON). A `timing` probe never changes the exit code.
-- It stops (exit 2) when a cached worktree has local changes, or when another run holds the lock. Clean the worktree, or wait for the other run.
+The head is this checkout, uncommitted changes included. The base is where it left the default branch, so for a stacked branch pass its parent (`--base origin/<parent branch>`). The first run installs dependencies in the base's worktree, so run it in the background.
+
+It prints the report and where the outputs are. Exit 0 means every compared probe is identical, 1 that something differs, 2 that it couldn't check. Timing never changes the exit code.
 
 ## 3. Read and report
 
@@ -57,8 +46,8 @@ node <this skill's folder>/scripts/diff-proof.mjs [--base <ref|dir>] [--head <re
 | wall ms | 67.1 | 46.8 | -30.2% | 67.1, 68.8 / 47.1, 46.8 |
 ```
 
-- Say "identical" only when the probe says so. "585 pixels off by at most 4/255" is a difference: report it as one and let the user decide whether it matters.
-- For each difference, say whether the PR or the user says it's meant. If nothing says, mark it unknown and ask: don't guess. The probe's folder shows where it differs. Change the code only when the user asks, then rebuild only the head and rerun with `--no-build`.
-- Timing: quote only numbers from the report, and name the machine they ran on ("on a laptop, not production"). A change marked "within noise" isn't a win. Rerun with more `runs` or leave it out.
+- Only call something identical when the probe does. A few pixels off by 4/255 is a difference, and the user decides whether it matters.
+- For each difference, say whether the PR or the user meant it. If nothing says, mark it unknown and ask. Change the code only when they want that, then rebuild the head and rerun with `--no-build`.
+- Quote timings only from the report, with the machine they ran on. A change marked "within noise" isn't a win: raise `runs`, or leave it out.
 
-Report to the user in this order, and keep it short: one line per probe with its result, which probe covers the change, each difference marked intended, unintended or unknown, then what you couldn't freeze or cover (thread scheduling, map iteration order, a live dependency), and what the run left behind (a new config file, the cached base worktree). In a PR description, quote the summary lines, not the whole report.
+Tell the user, one line per probe: its result, whether it covers the change, and each difference as intended, unintended or unknown. Then say what you couldn't freeze or cover, and what the run left behind (a new config file, the base's worktree under `~/.cache/diff-proof/`). Remove that worktree only when they say they're done. In a PR, quote only the lines that add something to the description.

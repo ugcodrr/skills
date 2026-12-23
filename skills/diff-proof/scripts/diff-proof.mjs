@@ -32,6 +32,13 @@ const LIST_CAP = 20;
 const PATHS_PER_ITEM = 5;
 const VISIBLE_DELTA = 16;
 
+const stop = (message) => {
+  console.error(`diff-proof: ${message}`);
+  process.exit(2);
+};
+// Exit 1 means a probe differs, so a bad flag or config must not end that way
+process.on("uncaughtException", (error) => stop(error.message));
+
 const { values: opts } = parseArgs({
   options: {
     base: { type: "string" },
@@ -41,12 +48,6 @@ const { values: opts } = parseArgs({
     out: { type: "string" },
   },
 });
-
-const stop = (message) => {
-  console.error(`diff-proof: ${message}`);
-  process.exit(2);
-};
-process.on("uncaughtException", (error) => stop(error.stack ?? String(error)));
 
 const tryGit = (dir, ...args) => {
   const result = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
@@ -127,6 +128,7 @@ for (const [side, dir] of sides) {
 if (config.build && !opts["no-build"]) {
   for (const [side, dir] of sides) {
     console.error(`diff-proof: building ${side} (${dir})`);
+    rmSync(join(out, `build-${side}.log`), { force: true });
     if (shell(config.build, dir, join(out, `build-${side}.log`), { DIFF_PROOF_SIDE: side }).status !== 0) {
       stop(`${side} build failed, see ${join(out, `build-${side}.log`)}`);
     }
@@ -215,18 +217,21 @@ function prepareWorktree(side, commit) {
   const marker = join(cache, `${side}.setup`);
   if (!existsSync(dir)) {
     console.error(`diff-proof: creating the ${side} worktree at ${dir}`);
+    // Left over from a worktree someone removed, it would skip setup in the new one
+    rmSync(marker, { force: true });
     // --force: git refuses a path it still has registered after someone deleted the folder by hand
     git(repo, "worktree", "add", "--force", "--quiet", "--detach", dir, commit);
-  } else if (tryGit(dir, "rev-parse", "HEAD") !== commit) {
+  } else {
     if (!tryGit(dir, "rev-parse", "--git-dir")) stop(`${dir} exists but isn't a worktree; remove it and rerun`);
     if (dirty(dir)) stop(`${dir} has local changes; clean it up first`);
-    git(dir, "checkout", "--quiet", "--detach", commit);
+    if (tryGit(dir, "rev-parse", "HEAD") !== commit) git(dir, "checkout", "--quiet", "--detach", commit);
   }
 
   const setUp = existsSync(marker) && readFileSync(marker, "utf8") === commit;
   if (config.setup && !setUp) {
     console.error(`diff-proof: setting up the ${side} worktree`);
     rmSync(marker, { force: true });
+    rmSync(join(out, `setup-${side}.log`), { force: true });
     if (shell(config.setup, dir, join(out, `setup-${side}.log`), { DIFF_PROOF_SIDE: side }).status !== 0) {
       stop(`${side} setup failed, see ${join(out, `setup-${side}.log`)}`);
     }
@@ -284,6 +289,9 @@ function outputProbe(probe, dir) {
   if (base.signal || head.signal) {
     return { status: "failed", lines: [`base ${exitText(base)}, head ${exitText(head)}. stderr: ${tail((base.signal ? base : head).stderrFile)}`] };
   }
+  // The shell's own codes for a command it couldn't run or find: nothing was compared
+  const notRun = [base, head].find((run) => [126, 127].includes(run.status));
+  if (notRun) return { status: "failed", lines: [`The command didn't run (${exitText(notRun)}). stderr: ${tail(notRun.stderrFile)}`] };
   const exitChanged = base.status !== head.status;
   if (exitChanged) lines.push(`Exit code ${base.status} → ${head.status}. head stderr: ${tail(head.stderrFile)}`);
   else if (base.status !== 0) lines.push(`Both sides exited ${base.status}; compared anyway. stderr: ${tail(head.stderrFile)}`);
@@ -296,7 +304,7 @@ function outputProbe(probe, dir) {
 }
 
 function compareText(a, b) {
-  const diff = spawnSync("git", ["diff", "--no-index", "--no-color", "--unified=3", a, b], { encoding: "utf8" });
+  const diff = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--unified=3", a, b], { encoding: "utf8", maxBuffer: 256 << 20 });
   if (diff.status === 0) return { identical: true, lines: [`stdout identical (${countLines(a)} lines).`] };
   if (diff.status !== 1) return { failed: true, lines: [`git diff couldn't compare ${a} and ${b}: ${diff.stderr.trim()}`] };
   const all = diff.stdout.trimEnd().split("\n");
@@ -427,7 +435,7 @@ function describeFileChange(file, x, y, xPath, yPath) {
   }
   const binary = x.subarray(0, 8000).includes(0) || y.subarray(0, 8000).includes(0);
   if (binary) return `bytes differ (${x.length} → ${y.length} bytes)`;
-  const numstat = spawnSync("git", ["diff", "--no-index", "--numstat", xPath, yPath], { encoding: "utf8" }).stdout.split("\t");
+  const numstat = spawnSync("git", ["diff", "--no-index", "--no-ext-diff", "--numstat", xPath, yPath], { encoding: "utf8" }).stdout.split("\t");
   return `${plural(numstat[0], "line")} added, ${numstat[1]} removed`;
 }
 
