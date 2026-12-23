@@ -10,10 +10,10 @@
 // lines is its own hunk. An id hashes the file and the changed lines, so it stays the same while other
 // hunks get staged and committed. New, deleted, binary, submodule and mode-only changes are one
 // whole-file item each. Exits 0 when list finds nothing or stage worked, 1 when list finds changes,
-// 2 on a git error or an id that no longer matches anything.
+// 2 on a git error, a merge in progress, or a path or id that matches nothing.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 
 const fail = (message) => {
   console.error(`hunks: ${message}`);
@@ -32,9 +32,12 @@ const clip = (line) => (line.length > 72 ? `${line.slice(0, 71)}…` : line);
 process.chdir(utf8(git(["rev-parse", "--show-toplevel"])).trim());
 const rest = process.argv.slice(2);
 const command = ["list", "stage"].includes(rest[0]) ? rest.shift() : "list";
+const flag = rest.find((arg, i) => arg.startsWith("-") && !rest.slice(0, i + 1).includes("--"));
+if (flag) fail(`unknown option ${flag}`);
 if (git(["ls-files", "-u"]).trim()) fail("the index has unmerged paths; finish the merge or rebase first");
+if (spawnSync("git", ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).status === 0) fail("a merge is in progress; commit it first");
 
-const DIFF = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--inter-hunk-context=0"];
+const DIFF = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--inter-hunk-context=0", "--ignore-submodules=dirty"];
 
 function collect(pathspec) {
   const files = [];
@@ -103,7 +106,10 @@ function describeUntracked(path) {
 }
 
 if (command === "list") {
-  const files = collect(rest[0] === "--" ? rest.slice(1) : rest);
+  const paths = rest.filter((arg) => arg !== "--");
+  const missing = paths.find((path) => !existsSync(path) && !git(["ls-files", "--", path]).trim());
+  if (missing) fail(`${missing} matches no file here`);
+  const files = collect(paths);
   const staged = spawnSync("git", ["diff", "--cached", "--quiet"]).status === 1;
   if (staged) console.log("Note: the index already has staged changes, and they'll go into the next commit. `git reset -q` unstages them and keeps the files as they are.\n");
   if (files.length === 0) {
@@ -152,7 +158,8 @@ for (const [file, items] of picked) {
   }
 }
 if (patch.length) git(["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"], Buffer.from(`${patch.join("\n")}\n`, "latin1"));
-if (wholePaths.size) git(["add", "-A", "--", ...wholePaths]);
+// Literal, so a path like [id].ts isn't read as a pattern that also stages i.ts
+if (wholePaths.size) git(["--literal-pathspecs", "add", "-A", "--", ...wholePaths]);
 
 const hunks = [...picked].filter(([file]) => !wholePaths.has(file.path)).reduce((sum, [, items]) => sum + items.length, 0);
 console.log(`Staged ${hunks} hunk(s) and ${wholePaths.size} whole file(s). The index now holds:\n`);
