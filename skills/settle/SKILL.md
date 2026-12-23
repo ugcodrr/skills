@@ -1,72 +1,69 @@
 ---
 name: settle
-description: Say what's left before the current thread can be closed, split into what the user has to decide, review or do, what the agent can finish itself, and what's waiting on someone else. Read-only. Use it for /settle, "what's left", "can I close this", "what do you need from me", "are we done", "loose ends", "wrap up", or when coming back to a thread cold. Not for every thread at once (use inbox) or a note that lets someone else continue the work (use handoff).
+description: Say whether the current thread can be closed without losing work, and what's left, split into what the user has to do, what the agent does and what's waiting on others. It finishes quick local checks itself, and can check every "done" claim against fresh evidence. Use it for /settle, "ok to settle?", "anything left", "are we done", "is everything committed and pushed", "wrap up", "are you sure", "prove it". Not for all threads at once (use inbox) or a note to continue elsewhere (use handoff).
 ---
 
 # Settle
 
-Answer one question: what stands between this thread and closing it? Look, don't fix: change nothing until the user says go. The user should be able to read the answer cold, in under a minute.
+Closing a thread lets its worktree go, so anything that lives only in the thread or the worktree is lost. Answer two questions: is it safe to close, and what's still open? The user should be able to read the answer cold in under a minute.
 
-## 1. Gather
+If they're doubting a claim ("are you sure", "prove it"), follow `references/check-claims.md` instead.
 
-Check only what this thread touched. Skip a source that doesn't apply, and don't mention that you skipped it. Run nothing slow: no tests, builds or full scans. If knowing would need one, the item is "unverified" and goes under Me.
+## 1. Gather what's open
 
-1. **The conversation**, start to end:
-   - questions the user asked that never got a full answer
-   - questions you asked that the user never answered
-   - things you said you'd do, or next steps you listed, that didn't happen
-   - choices you made for the user that they haven't seen ("Decided for you")
-   - "done", "fixed" or "passing" claims with no check after the last change
-   - drafts the user has to send or paste themselves (replies, PR bodies, messages)
-2. **Each repo or worktree touched.** From it, run the script with every branch the thread committed to or pushed. It always adds the current branch or detached HEAD. It only reads, and doesn't fetch.
+Check only what this thread touched, and check it live: another thread may have pushed or merged since your last report.
 
-   ```
-   node <this skill's folder>/scripts/settle-facts.mjs <branch>... [--remote <name>] [--no-gh]
-   ```
+- **The task.** Reread the first message and any brief it named, item by item. A skipped or half-done item is open. If you can't find the brief, say so.
+- **The conversation.** Later asks, questions either side never answered, things you said you'd do, choices you made that the user hasn't seen, "fixed" or "passing" claims with no check after the last change, and drafts the user still has to send.
+- **Git and PRs.** From each repo or worktree touched, run this with every branch the thread committed to. It only reads.
 
-   - An `UNKNOWN` line or exit code 2 means a fact couldn't be read. That's unchecked, not clean, so it goes under Me as unverified. Outside GitHub, pass `--no-gh`.
-   - The stash list is shared by every worktree, so only stashes this thread made count.
-   - "Commits on no live branch" is unpushed work, unless the branch's PR line says `merged` with `head same as local`. That's a squash merge, and the work is in.
-3. **PRs the thread opened or pushed** (T3: `list_thread_pull_requests`, else the script's PR lines). `gh` matches PRs by branch name, so a PR is the thread's only if its head is the thread's commit (`head same as local`), not a fork's branch of the same name (`from <owner>`). Look for drafts, failing or pending checks, requested changes, conflicts, unresolved threads, and anything not merged.
-4. **Background work** the thread started: shell tasks, monitors, subagents or delegates, scheduled tasks, PR watches. Read each status once and don't poll.
-5. **Leftovers**: worktrees and branches for merged work, temp files, dev servers still running.
+  ```sh
+  node <this skill's folder>/scripts/settle-facts.mjs <branch>... [--remote <name>] [--no-gh]
+  ```
 
-## 2. Sort
+  An `UNKNOWN` line or exit code 2 means unchecked, not clean. Every worktree shares one stash list, so count only the stashes this thread made. A PR is this thread's only if its head is this thread's commit, since `gh` matches by branch name.
+- **Running work.** Shell tasks, subagents, scheduled jobs, PR watches, dev servers, and another thread working in this same worktree. Read each status once.
+- **Leftovers.** Worktrees, branches and temp files this thread made.
 
-Each item goes in exactly one bucket:
+## 2. Finish the small things
 
-- **You**: only the user can do it. Start with the verb: **Decide** (it changes what ships, publishes something, deletes their work, or is a trade-off they'd care about), **Review** (read a diff, look at a render, try it on a device), or **Do** (send a draft, merge, log in, pay, anything outside your reach).
-- **Me**: you can finish it without them, like committing, rerunning a check, cleaning up a worktree, answering a leftover question or verifying a claim.
-- **Waiting**: on CI, a reviewer, another thread or a scheduled run. Say who or what, and how the user will hear when it's done.
+Do quick local work now rather than listing it: rerun a check that takes under a minute, or answer a question you still owe. Don't commit, push, post, delete or clean up anything yet, and don't start a slow test run or build. Those wait for the user's word.
 
-Each item is one line that names the exact thing (`file:line`, PR number and title, branch, thread link) and gives its evidence in a few words. No evidence means no item. Ideas, nice-to-haves and follow-up work nobody asked for don't block settling, so leave them out. Don't reopen decisions the thread already made.
+## 3. Sort what remains
 
-## 3. Report
+Each item goes in one bucket, on one line that names the exact thing and its evidence:
 
-The first line is the verdict:
+- **You**: only the user can do it. Start with the verb: **Decide**, **Review** or **Do**. Something you can do yourself doesn't belong here.
+- **Me**: you can finish it, but it needs a go: commits, cleanup, a slow check.
+- **Waiting**: CI, a reviewer, another thread. Say who, and how the user will hear.
 
-- `Settled.` plus one line on where the work lives (PR link, commit, file). Stop there.
-- `Not settled: 2 for you, 3 for me, 1 waiting.`
+Work that will outlive the thread needs a record outside it: an issue, the project's to-do file, a PR description. Mark it "(only in this thread)" if it has none. A file in this worktree counts only once it's committed and pushed, so an ignored file doesn't. If another thread has taken an item, make sure it can reach the work without this worktree.
 
-Then the buckets in order (You, Me, Waiting), skipping empty ones. Keep it under 15 lines.
+Leave out ideas nobody asked for, finished work and passing checks.
+
+## 4. Report
+
+The first line is the verdict. Closing isn't safe while there's uncommitted work, a commit no remote has (the script says when a squash merge took it in), this thread's stash, a job or another thread still using the worktree, an unread fact or an item only in this thread. The user can drop any of these, but don't assume they would.
+
+- `Settled.` plus one line on where the work lives. Stop there.
+- `Safe to close:` when what's left is recorded elsewhere or waiting on others.
+- `Not yet:` plus what blocks it.
 
 ```
-Not settled: 2 for you, 2 for me, 1 waiting.
+Not yet: README.md is uncommitted. 2 for you, 2 for me, 1 waiting.
 
 You
-- Decide: keep the old /v1 export route, or drop it in this PR? (src/routes/export.ts:12)
+- Decide: keep the old /v1 export route, or drop it in this PR? I'd drop it, nothing calls it (src/routes/export.ts:12)
 - Do: paste the PR body above into #12 "feat(settle): add skill"
 
 Me
-- Commit README.md and docs/STYLE.md (uncommitted)
+- Commit and push README.md
 - Remove worktree ../acme-web-fix-links (branch merged in #9)
 
 Waiting
-- CI on #12, 2 of 5 checks still running. The PR page shows when they finish.
+- CI on #12 "feat(settle): add skill", 2 of 5 checks still running. The PR page shows when they finish.
 ```
 
-After the report:
+If the user is around, ask any decisions in one batch, recommendation first (AskUserQuestion in Claude Code, otherwise one message with numbered options). In an unattended run, leave them under You.
 
-- If You has decisions and the user is around, ask them all in one batch, up to 4, recommendation first (AskUserQuestion in Claude Code, otherwise one message with numbered options). Review and Do items stay in the list. In an unattended run, don't ask. Decisions stay under You.
-- If Me isn't empty, end with "Say go and I'll do the Me list." Don't start on it unasked.
-- When the user says go (or invoked `/settle go`), do the Me items, then settle once more and report the new verdict. Commits, pushes and posts still follow the user's usual rules for permission.
+If Me isn't empty, end with "Say go and I'll do the Me list." On go (or `/settle go`), do it within the user's usual rules for commits, pushes and posts, then check again and give the new verdict.

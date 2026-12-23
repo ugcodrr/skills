@@ -2,18 +2,24 @@
 /**
  * The git and PR facts a thread checks before it settles: uncommitted work in this worktree, every
  * stash, and for each branch (plus the current one, or a detached HEAD) where it stands against the
- * remote's live heads, where it's checked out and its PRs. Read-only with no fetch: one ls-remote
+ * remotes' live heads, where it's checked out and its PRs. Read-only with no fetch: one ls-remote
  * per remote, one gh call per branch and one per open PR for its unresolved review threads. Exits 0,
  * or 2 when a fact couldn't be read (an UNKNOWN line).
  *
  *   node <this skill's folder>/scripts/settle-facts.mjs [branch…] [--remote <name>] [--no-gh]
  *
- * --remote picks the remote to compare with (default: the branch's upstream, else origin); --no-gh
- * skips PRs, for repos outside GitHub.
+ * --remote picks the remote whose branch of the same name to compare with (default: the branch's
+ * upstream, else origin); --no-gh skips PRs, for repos outside GitHub.
  */
 
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
+
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`settle-facts: ${error.message}`);
+  process.exit(2);
+});
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -90,13 +96,12 @@ for (const line of lines(worktrees)) {
 for (const branch of branches) {
   const local = git("rev-parse", "-q", "--verify", `refs/heads/${branch}^{commit}`);
   console.log(`\nbranch ${branch}${local ? ` at ${short(local)}` : ""}`);
-  if (!local) unknown("no local branch");
-  else standing(local, branch, remoteFor(branch));
+  const loose = local ? standing(local, branch, remoteFor(branch)) : remoteOnly(branch);
 
   const checkout = checkouts.get(branch);
   if (checkout) console.log(`  checked out ${checkout === top ? "here" : `in ${checkout}`}`);
 
-  if (!values["no-gh"]) pullRequests(branch, local);
+  if (!values["no-gh"]) pullRequests(branch, local, loose);
 }
 
 if (!current) {
@@ -142,6 +147,13 @@ function count(revisions) {
   return counted !== undefined && /^\d+$/.test(counted) ? Number(counted) : undefined;
 }
 
+function remoteOnly(branch) {
+  const holders = remotes.filter((remote) => liveHeads(remote)?.heads.has(branch));
+  for (const remote of holders) console.log(`  no local branch, but ${remote}/${branch} is at ${short(liveHeads(remote).heads.get(branch))}`);
+  if (holders.length === 0) unknown("no local branch and no live remote one");
+}
+
+/** Prints where the commit stands and returns how many of its commits no live remote branch has */
 function standing(local, branch, remote) {
   if (!remote) return unknown("no remote to compare with (pass --remote)");
 
@@ -149,7 +161,7 @@ function standing(local, branch, remote) {
   if (!snapshot) return unknown(`couldn't reach ${remote}, so whether it has these commits is unknown`);
   if (!snapshot.fetched) return unknown("git cat-file failed");
 
-  const { heads, fetched, unfetched } = snapshot;
+  const { heads, fetched } = snapshot;
   const same = branch && heads.get(branch);
   if (branch && !same) console.log(`  no ${remote}/${branch}`);
   else if (same === local) console.log(`  same as ${remote}/${branch}`);
@@ -161,16 +173,23 @@ function standing(local, branch, remote) {
     else console.log(`  ${remote}/${branch} at ${short(same)}: ${ahead} to push, ${behind} behind${ahead && behind ? " (diverged)" : ""}`);
   }
 
-  const missing = count([local, ...[...fetched].map((sha) => `^${sha}`)]);
+  // A fork's branch can hold the commits as well as origin's, so every remote counts
+  const reached = remotes.map(liveHeads).filter((remoteHeads) => remoteHeads?.fetched);
+  const missing = count([local, ...reached.flatMap((remoteHeads) => [...remoteHeads.fetched].map((sha) => `^${sha}`))]);
   if (missing === undefined) unknown("git rev-list failed");
-  else if (missing === 0) console.log(`  every commit is on a live ${remote} branch`);
+  else if (missing === 0) console.log("  every commit is on a live remote branch");
   else {
-    const caveat = unfetched > 0 ? `; ${unfetched} live heads aren't fetched and might hold some` : "";
-    console.log(`  ${missing} ${missing === 1 ? "commit" : "commits"} on no live ${remote} branch${caveat}`);
+    const unfetched = reached.reduce((sum, remoteHeads) => sum + remoteHeads.unfetched, 0);
+    const caveats = [
+      ...(unfetched > 0 ? [`${unfetched} live heads aren't fetched and might hold some`] : []),
+      ...(reached.length < remotes.length ? [`${remotes.length - reached.length} of ${remotes.length} remotes couldn't be reached`] : []),
+    ];
+    console.log(`  ${[`${missing} ${missing === 1 ? "commit" : "commits"} on no live remote branch`, ...caveats].join("; ")}`);
   }
+  return missing;
 }
 
-function pullRequests(branch, local) {
+function pullRequests(branch, local, loose) {
   const limit = 20;
   const fields = "number,title,state,isDraft,reviewDecision,mergeable,baseRefName,headRefOid,isCrossRepository,headRepositoryOwner,statusCheckRollup,url";
   const json = run("gh", ["pr", "list", "--head", branch, "--state", "all", "--limit", String(limit), "--json", fields]);
@@ -193,6 +212,8 @@ function pullRequests(branch, local) {
     const threads = unresolved > 0 ? `, ${unresolved} unresolved ${unresolved === 1 ? "thread" : "threads"}` : "";
     console.log(`  PR #${pr.number} "${pr.title}"${fork}: ${state}${review}${conflicts}${threads}, base ${pr.baseRefName}, head ${head}, checks ${checks(pr.statusCheckRollup ?? [])}  ${pr.url}`);
     if (unresolved === undefined) unknown(`couldn't read the review threads on #${pr.number}`);
+    // A squash or rebase merge leaves the branch's own commits on no remote branch
+    if (loose > 0 && pr.state === "MERGED" && pr.headRefOid === local) console.log(`    merged at this commit, so those ${loose} are in ${pr.baseRefName}`);
   }
 
   if (prs.length === limit) console.log(`  (the first ${limit} PRs only)`);
