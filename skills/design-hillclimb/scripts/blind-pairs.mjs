@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Compares two folders of captures (before and after) case by case, and with --out writes a blind A/B set
-// for a judge. Cases match by relative path. Prints each one as same, changed (with PNG sizes before -> after),
-// only-before or only-after. Exits 0 when both folders hold the same cases, 1 when a case is missing on one
-// side (the comparison is void until it's captured again), 2 when it couldn't read them.
+// for a judge. Cases are image files, matched by relative path. Prints each one as same, changed (with PNG
+// sizes before -> after), only-before or only-after. Exits 0 when both folders hold the same cases, 1 when a
+// case is missing on one side (the comparison is void until it's captured again), 2 when it couldn't compare,
+// including when neither folder holds an image.
 //
 //   node blind-pairs.mjs <before-dir> <after-dir>
 //   node blind-pairs.mjs <before-dir> <after-dir> --out <judge-dir> --key <key.json> [--seed <n>] [--width <px>]
@@ -14,8 +15,10 @@
 // same shuffle.
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+
+const IMAGE = /\.(png|jpe?g|webp|gif|avif|svg)$/i;
 
 let parsed;
 try {
@@ -39,8 +42,9 @@ if (options.out && !options.key) fail("--out needs --key, a file outside the jud
 if (options.out && !relative(resolve(options.out), resolve(options.key)).startsWith("..")) fail("--key must be outside --out, or the judge can read it");
 if (options.out && existsSync(options.out) && readdirSync(options.out).length) fail(`${options.out} isn't empty; use a new folder per batch`);
 
-const before = listFiles(beforeDir);
-const after = listFiles(afterDir);
+const files = [beforeDir, afterDir].map((dir) => listFiles(dir));
+const [before, after] = files.map((paths) => paths.filter((path) => IMAGE.test(path)));
+if (before.length + after.length === 0) fail(`no images in ${beforeDir} or ${afterDir}`);
 const cases = [...new Set([...before, ...after])].sort();
 const matched = [];
 const changed = new Set();
@@ -60,6 +64,8 @@ for (const path of cases) {
   if (state === "changed" || state === "same") matched.push(path);
 }
 console.log(`\n${cases.length} case(s): ${counts.changed} changed, ${counts.same} same, ${counts["only-before"] + counts["only-after"]} missing on one side`);
+const ignored = files.flat().length - before.length - after.length;
+if (ignored > 0) console.log(`${ignored} file(s) that aren't images ignored`);
 
 if (options.out) writeBlindSet();
 process.exit(counts["only-before"] + counts["only-after"] ? 1 : 0);
@@ -120,6 +126,7 @@ function writeBlindSet() {
 
   const style = `body{font:14px system-ui;margin:24px}section{margin-bottom:32px}figure{display:inline-block;vertical-align:top;margin:0 24px 0 0}img{max-width:${Number(options.width)}px;height:auto}`;
   writeFileSync(join(options.out, "index.html"), `<!doctype html><meta charset="utf-8"><title>Blind A/B</title><style>${style}</style>\n${figures.join("\n")}\n`);
+  mkdirSync(dirname(options.key), { recursive: true });
   writeFileSync(options.key, `${JSON.stringify(key, null, 2)}\n`);
   console.log(`blind set: ${order.length} case(s) in ${options.out}, key in ${options.key}`);
 }
