@@ -1,47 +1,26 @@
 ---
 name: hiccups
-description: Keep a friction log of what keeps costing agents time or tokens (blocked commands, tool limits, slow steps, stalls, repo gaps, process waste), then fix the worst with the user's OK. Log one whenever something just cost you a retry or a workaround, in a couple of tool calls, then carry on. Use it for /hiccups, a "hiccups review", "what slows the agents down", "what keeps blocking us", "fix the annoyances". Not for measuring what tools put into context (use context-audit).
+description: Keep a log of what keeps costing agents time or tokens (blocked commands, tool limits, slow steps, stalls, repo gaps), then fix the worst with the user's OK. Log one in a couple of tool calls whenever something just cost you a retry or a workaround, then carry on. Use it for /hiccups, a "hiccup audit" or "hiccups review", "what slows the agents down", "what keeps blocking us", "fix the annoyances". Not for measuring what fills the context (use context-audit).
 ---
 
 # Hiccups
 
-A hiccup is friction that will happen again: something that made you stop, retry, work around, wait or spend tokens for no gain. Log each one in a couple of tool calls and carry on. Fixes wait for a review, and the user picks which to build.
-
-## Where entries live
-
-One file per entry, so threads logging at the same time never share a file. By default they go in `.agents/hiccups/entries/` in the repo's main checkout, from any worktree. For one log across projects, name a folder in `~/.agents/hiccups.json` (see `references/hiccups.json`).
-
-Whether that folder is in git is the project's call. If the project tracks it, commit an entry by its path alone, following the project's commit rules. Otherwise leave it untracked.
+A hiccup is friction that will happen again: something that made you stop, retry, work around, wait or spend tokens for no gain. Log it in a couple of tool calls and carry on with your task. Fixes wait for a review, where the user picks which to build.
 
 ```sh
-node <this skill's folder>/scripts/hiccups.mjs list [--all]   # open entries, ranked (--all: every status)
-node <this skill's folder>/scripts/hiccups.mjs find <words>   # entries of any status that mention every word
-node <this skill's folder>/scripts/hiccups.mjs next-id        # the next free id and the file to write
+node <this skill's folder>/scripts/hiccups.mjs find <words>        # is it logged already?
+node <this skill's folder>/scripts/hiccups.mjs again <id> <note>   # it is: count another sighting
+node <this skill's folder>/scripts/hiccups.mjs next-id             # it isn't: the next id and file name
+node <this skill's folder>/scripts/hiccups.mjs list [--all]        # open entries, ranked
 ```
 
-The script only reads. Exit 2 means the settings or an entry couldn't be read.
+Each entry is its own file, so threads never overwrite each other. They live in `.agents/hiccups/entries/` in the repo's main checkout, or in the folder `~/.agents/hiccups.json` names (see `references/hiccups.json`) for one log across projects. If the project tracks that folder in git, commit an entry by its path alone. Otherwise leave it untracked.
 
 ## Log one
 
-Log it when it happens, or in your final report step. Don't stop your task for it.
+Count a blocked command you worked around, a tool that failed or returned wrong or cut-off data, a step much slower than it should be, a workaround you had to figure out again, a stalled thread or job, a prompt or plan that assumed the wrong code, or a rule that forced a long detour. Your own typo, a network blip and a check doing its job don't count.
 
-It counts when it's one of these:
-
-- a command a permission rule, sandbox or command guard blocked, that you worked around
-- a tool or script that failed, hung, or returned wrong or truncated data
-- a step much slower than expected
-- a workaround you had to work out again
-- a thread, subagent or background job that stalled or sat idle
-- a review that caught a prompt or plan assuming the wrong code
-- a rule that forced a long detour
-
-It doesn't count when it's your own typo, a one-off network blip, or an expected failure that a check exists to catch.
-
-1. Run `hiccups.mjs find <a few words>`. If an entry already covers it, add one sighting line, raise `seen` by 1 and set `last_seen`. If that entry is `fixed`, the fix didn't hold, so set it back to `open`. Then you're done.
-2. If it's new, run `hiccups.mjs next-id` and write the file it names (`<id>-<short-slug>.md`) from the template below, as a new file. If that name is taken, run `next-id` again.
-3. Commit it only if the project tracks the folder.
-
-Two threads can still pick the same id at once. That makes two files, never a lost one, and `list` prints `duplicate id`. The entry written later (yours, if you just wrote it) takes a fresh `next-id`: rename its file and its `id:`.
+Run `find` first. If an entry covers it, `again <id> <thread>: <one line>` is all you need, and it reopens one whose fix didn't hold. If only a `history` line covers it, or nothing does, run `next-id` and write that file:
 
 ```markdown
 ---
@@ -59,36 +38,29 @@ fix_size: <XS | S | M | L>
 
 **Workaround today:** <what agents do instead, or "none">
 
-**Fix idea:** <the change that would remove it, and where it lands: a script, skill text, the project's agent instructions, a permission rule, a product change>
+**Fix idea:** <the change that would remove it, and where it lands>
 
 **Sightings:**
 - <YYYY-MM-DD>, <thread title or link>: <one line>
 ```
 
-- **`cost`:** 1 is seconds, 2 one retry, 3 minutes or a few thousand tokens, 4 a stalled step or a review round, 5 a stopped or failed run.
-- **`fix_size`:** XS is a line of docs, S a small script change, M a new script or a skill rework, L a repo or config change that needs other people.
-- **`status`:** `open` has no fix yet, and only these are ranked. `mitigated` has a documented workaround that's enough for now. Reopen it if sightings keep coming. `fixed` carries a "**Fixed:**" line naming the commit or PR. `wont-fix` carries the user's reason.
+- `cost`: 1 is seconds, 2 one retry, 3 minutes or a few thousand tokens, 4 a stalled step or review round, 5 a failed run.
+- `fix_size`: XS is a line of docs, S a small script change, M a new script or skill rework, L a change that needs other people.
+- `status`: `open`, `mitigated` (a documented workaround is enough for now), `fixed` (with a `**Fixed:**` line naming the commit or PR) or `wont-fix` (with the user's reason).
 
-Rules for an entry:
+Record what you saw and mark guesses. Leave out secrets and personal data. Don't change permissions, guards, agent instructions or skills while logging, since those are the fixes the user picks later.
 
-- No secrets, tokens, config file contents or personal data (names, ids, emails). Quote at most a short, non-secret snippet of a command or message.
-- Keep to the facts you saw. Mark guesses as guesses.
-- While logging, don't change permission or guard settings, the project's agent instructions or another skill. Those are fixes, and fixes wait for the review.
+If `list` prints `duplicate id`, two threads picked it at once: rename the later file and its `id:` to a fresh one.
 
-## Review the log (when the user asks)
+## Review the log
 
-1. **List.** `hiccups.mjs list` orders the open entries by `seen × cost ÷ fix size`. That order is only where to start. Recommend the fix that addresses the cause, and show its size beside it.
-2. **Recheck the top ones.** Make sure each is still real, since a script may have been fixed since. Close any that aren't (`status: fixed`, with what fixed it).
-3. **Second opinion,** if the user wants one or the list is long. Use the `second-opinion` skill if it's installed. Otherwise give the open entry files to another model, read-only, for a ranking and a check of each fix. Give it the entries, not your ranking.
-4. **Ask the user** in one batch (AskUserQuestion in Claude Code, with up to 4 questions, each multiSelect; otherwise one message with numbered options). Group the questions by where the fixes land: scripts, skill and doc text, agent instructions, tool or permission settings, product code. Put the recommended fixes first. Each option gives the entry id and title, the fix and where it lands, its size, and what it saves, with a confidence when it isn't obvious. In an unattended run, don't ask and build nothing. Report the ranked list under "Needs you".
-5. **Build the approved ones**, and nothing else:
-   - **Scripts, skills and docs:** follow the project's commit rules. Delete any text a fix makes unnecessary, in the same change.
-   - **Agent instructions** (`AGENTS.md`, `CLAUDE.md`): only the approved lines. Every thread reads them.
-   - **Product code:** on a branch, and a PR only if the user said so.
-   - **Tool, permission or guard settings:** the exact change approved, nothing wider. Prefer a script or a narrow rule to loosening a guard for everything.
-   - **Too big for this thread:** write it up where the project keeps tasks (an issue, a prompt file) and say so.
-6. **Mark the entries.** `status: fixed` with a "**Fixed:**" line naming the commit or PR, or `status: wont-fix` with the user's reason. Keep the files as the record of what was tried.
-7. **Report:**
+When the user asks. After a big batch of threads, gather their answers first (`references/batch-retro.md`).
+
+1. Run `list`. It ranks by `seen × cost ÷ fix size`, which is only where to start: recommend the fix that removes the cause, and show its size beside it.
+2. Check that the top ones are still real, and close any that aren't.
+3. Ask in one batch which to build (AskUserQuestion with multiSelect in Claude Code, otherwise one message with numbered options). Give each option its id and title, the fix and where it lands, its size and what it saves. In an unattended run build nothing, and list them under "Needs you".
+4. Build only what they approved. For agent instructions, permissions and guards, make the exact change and nothing wider, since every thread is affected. A narrow rule or a script beats loosening a guard. Write up anything too big for this thread wherever the project keeps tasks.
+5. Mark each entry's status. When closed entries pile up, offer to fold them into `history.md` beside the `entries` folder, one line each: `- H4 <what went wrong>: <the fix> (<commit>)`. `find` searches it too.
 
 ```
 Hiccups review: 3 fixed, 1 won't fix, 4 still open.

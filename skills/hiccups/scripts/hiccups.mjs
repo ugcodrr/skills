@@ -1,19 +1,22 @@
 #!/usr/bin/env node
-// Lists, finds and numbers hiccup entries: one markdown file per hiccup, with front matter. Read-only, no fetch.
+// Lists, finds, numbers and re-sights hiccup entries: one markdown file per hiccup, with front matter. No fetch.
 //
-//   node hiccups.mjs list [--all]     open entries ranked by seen × cost ÷ fix size (--all: every status)
-//   node hiccups.mjs find <words…>    entries whose id, title or body mention every word
-//   node hiccups.mjs next-id          the next free id and the file to write it to
+//   node hiccups.mjs list [--all]          open entries ranked by seen × cost ÷ fix size (--all: every status)
+//   node hiccups.mjs find <words…>         entries and history.md lines that mention every word
+//   node hiccups.mjs next-id               the next free id and the file to write it to
+//   node hiccups.mjs again <id> <note…>    writes: adds a sighting to that entry and reopens it if it was fixed
 //
 // Entries live in .agents/hiccups/entries/ of the repo's main checkout, so every worktree shares one log,
-// or in the folder ~/.agents/hiccups.json names: { "entries": "~/notes/hiccups/entries" }.
+// or in the folder ~/.agents/hiccups.json names: { "entries": "~/notes/hiccups/entries" }. Closed entries
+// can fold into history.md beside that folder, one line each, starting with the id.
 // Exits 0, or 2 when the settings or an entry can't be read.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
 const SIZE_WEIGHT = { XS: 1, S: 2, M: 4, L: 8 };
+const USAGE = "usage: hiccups.mjs list [--all] | find <words…> | next-id | again <id> <note…>";
 
 function fail(message) {
   console.error(`hiccups: ${message}`);
@@ -87,9 +90,40 @@ function duplicates(entries) {
   return [...byId].filter(([id, group]) => id && group.length > 1);
 }
 
+function readHistory(dir) {
+  const path = join(dirname(dir), "history.md");
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").split(/\r?\n/).flatMap((text) => {
+    const id = /\bH\d+\b/.exec(text)?.[0];
+    return id ? [{ id, text }] : [];
+  });
+}
+
+function addSighting(id, note) {
+  const matches = entries.filter((entry) => entry.id === id);
+  if (matches.length !== 1) fail(matches.length > 1 ? `${id} is a duplicate id; edit the right file by hand` : `no entry ${id} in ${dir}`);
+  const [entry] = matches;
+  const path = join(dir, entry.file);
+  const text = readFileSync(path, "utf8");
+  if (!/^\*\*Sightings:\*\*/m.test(text)) fail(`${path} has no **Sightings:** list`);
+  const today = new Date().toLocaleDateString("en-CA");
+  const reopened = entry.status === "fixed";
+  const fields = { seen: Number(entry.seen ?? 1) + 1, last_seen: today, ...(reopened ? { status: "open" } : {}) };
+  let updated = text;
+  for (const [key, value] of Object.entries(fields)) updated = updated.replace(new RegExp(`^${key}:.*$`, "m"), `${key}: ${value}`);
+  const lines = updated.trimEnd().split("\n");
+  let end = lines.findIndex((line) => line.startsWith("**Sightings:**")) + 1;
+  while (lines[end]?.startsWith("- ")) end++;
+  writeFileSync(path, `${lines.toSpliced(end, 0, `- ${today}, ${note}`).join("\n")}\n`);
+  console.log(`${id} seen ${fields.seen}${reopened ? ", reopened: the fix didn't hold" : ""}  ${path}`);
+}
+
 const [command, ...args] = process.argv.slice(2);
+const unknownFlag = args.find((arg) => arg.startsWith("--") && !(command === "list" && arg === "--all"));
+if (unknownFlag && command !== "again") fail(`unknown option ${unknownFlag}\n${USAGE}`);
 const dir = entriesDir();
 const entries = readEntries(dir);
+const history = readHistory(dir);
 
 if (command === "list") {
   const shown = args.includes("--all") ? entries : entries.filter((entry) => entry.status === "open");
@@ -105,17 +139,22 @@ if (command === "list") {
     console.log(`duplicate id ${id}: ${group.map((entry) => entry.file).join(", ")}`);
   }
 } else if (command === "find" && args.length) {
-  const words = args.map((word) => word.toLowerCase());
-  for (const entry of entries) {
-    const haystack = `${entry.id} ${entry.title} ${entry.body}`.toLowerCase();
-    if (words.every((word) => haystack.includes(word))) {
-      console.log(`${entry.id}  ${entry.status}  ${entry.title}  (${join(dir, entry.file)})`);
-    }
-  }
+  const words = args.flatMap((arg) => arg.toLowerCase().split(/\s+/)).filter(Boolean);
+  const mentions = (text) => words.every((word) => text.toLowerCase().includes(word));
+  const found = [
+    ...entries
+      .filter((entry) => mentions(`${entry.id} ${entry.title} ${entry.body}`))
+      .map((entry) => `${entry.id}  ${entry.status}  ${entry.title}  (${join(dir, entry.file)})`),
+    ...history.filter((line) => mentions(line.text)).map((line) => `history  ${line.text}`),
+  ];
+  console.log(found.length > 0 ? found.join("\n") : `no entry mentions ${words.join(" + ")}`);
 } else if (command === "next-id") {
-  const numbers = [...entries.map((entry) => idNumber(entry.id)), ...committedIds(dir)].filter(Number.isFinite);
+  const numbers = [...[...entries, ...history].map((entry) => idNumber(entry.id)), ...committedIds(dir)].filter(Number.isFinite);
   const id = `H${Math.max(0, ...numbers) + 1}`;
   console.log(`${id}  ${join(dir, `${id}-<slug>.md`)}`);
+} else if (command === "again" && args.length > 1) {
+  const [id, ...note] = args;
+  addSighting(id, note.join(" "));
 } else {
-  fail("usage: hiccups.mjs list [--all] | find <words…> | next-id");
+  fail(USAGE);
 }
