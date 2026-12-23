@@ -94,6 +94,7 @@ function codexLogs() {
 const SECRETISH = /^[\w-]*[0-9a-f]{8}-[0-9a-f]{4}-|^[A-Za-z0-9_+=-]{32,}$/i;
 function safeWord(word) {
   if (/^\w+=/.test(word)) return `${word.split("=")[0]}=…`;
+  if (/^-p./.test(word)) return "-p…"; // mysql takes the password attached to -p
   const url = /^["']?\w+:\/\/(?:[^/?#\s"']*@)?([^/?#@\s"']+)(.?)/.exec(word);
   if (url) return `${url[1]}${url[2] ? "/…" : ""}`;
   return SECRETISH.test(word) ? "…" : word;
@@ -101,10 +102,14 @@ function safeWord(word) {
 
 /** The program and script path of a shell command: its first two words, after any leading cd and env assignments. */
 function commandLabel(command) {
-  const segments = command.trim().split(/\n|&&|;|\|/).map((part) => part.trim()).filter(Boolean);
-  const segment = segments.find((part) => !/^cd\s/.test(part)) ?? segments[0] ?? "";
-  const words = segment.split(/\s+/).filter(Boolean);
-  while (words.length > 1 && /^\w+=/.test(words[0])) words.shift();
+  // Quoted strings stay whole, so a value with spaces or separators in it never shows up as a word of its own
+  const parts = command.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;|&"'])+|\n|&&|[;|&]/g) ?? [];
+  const segments = [[]];
+  for (const part of parts) {
+    if (/^(\n|&&?|[;|])$/.test(part)) segments.push([]);
+    else if (segments.at(-1).length > 0 || !/^\w+=/.test(part)) segments.at(-1).push(part);
+  }
+  const words = segments.find((segment) => segment.length > 0 && segment[0] !== "cd") ?? segments[0];
   return words.slice(0, 2).map(safeWord).join(" ");
 }
 
@@ -117,7 +122,9 @@ function shellReads(command) {
   for (const segment of command.split(/\n|&&|;|\|/)) {
     const words = segment.trim().split(/\s+/);
     if (!READERS.has(words[0])) continue;
-    for (const word of words.slice(1)) {
+    const operands = words.slice(1);
+    if (words[0] === "grep") operands.splice(operands.findIndex((word) => !word.startsWith("-")), 1);
+    for (const word of operands) {
       if (word.startsWith("-") || !PATHLIKE.test(word) || !/[/.]/.test(word) || /^\d/.test(word)) continue;
       paths.push(word);
     }
@@ -258,8 +265,14 @@ async function audit(log) {
   sessions.push(session);
 }
 
-const logs = [...claudeLogs(), ...codexLogs()];
-for (const log of logs) await audit(log);
+// Reading waits on the disk more than the CPU, so a few logs at once is much faster than one by one
+const PARALLEL_LOGS = 8;
+const queue = [...claudeLogs(), ...codexLogs()].values();
+await Promise.all(
+  Array.from({ length: PARALLEL_LOGS }, async () => {
+    for (const log of queue) await audit(log);
+  }),
+);
 
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
 const share = (part, whole) => `${whole ? Math.round((part / whole) * 100) : 0}%`;
@@ -298,16 +311,41 @@ for (const [label, { bytes, count }] of [...commands].sort((a, b) => b[1].bytes 
   console.log(`  ${label.padEnd(40)} ${String(count).padStart(6)}  ${kb(bytes).padStart(9)}`);
 }
 
-console.log("\nFiles read three or more times in one session:");
+const LIST_LIMIT = 20;
+function printTop(title, items, row) {
+  console.log(`\n${title}:`);
+  for (const item of items.slice(0, LIST_LIMIT)) console.log(`  ${row(item)}`);
+  if (items.length > LIST_LIMIT) console.log(`  … ${items.length - LIST_LIMIT} more`);
+}
+const times = (count) => `${String(count).padStart(4)}x`;
+const inSessions = (count) => `${String(count).padStart(4)} ${count === 1 ? "session " : "sessions"}`;
+
+const rereads = new Map();
 for (const session of ranked) {
-  for (const [path, count] of [...session.reads].filter(([, count]) => count >= 3).sort((a, b) => b[1] - a[1])) {
-    console.log(`  ${String(count).padStart(3)}x  ${session.id.padEnd(15)} ${tilde(path)}`);
+  for (const [path, count] of [...session.reads].filter(([, count]) => count >= 3)) {
+    const file = rereads.get(tilde(path)) ?? { reads: 0, sessions: 0 };
+    rereads.set(tilde(path), { reads: file.reads + count, sessions: file.sessions + 1 });
   }
 }
+printTop(
+  "Files read three or more times in one session (reads, sessions)",
+  [...rereads].sort((a, b) => b[1].reads - a[1].reads),
+  ([path, { reads, sessions: count }]) => `${times(reads)} ${inSessions(count)}  ${path}`,
+);
 
-console.log('\nThe same tool and command five or more times in a row (edits left out; "same input" when every input matched):');
+const repeats = new Map();
 for (const session of ranked) {
   for (const run of session.runs.filter((run) => !EDITS.has(run.tool))) {
-    console.log(`  ${String(run.count).padStart(3)}x  ${session.id.padEnd(15)} ${described(run)}${run.identical ? "  same input" : ""}`);
+    const repeat = repeats.get(described(run)) ?? { calls: 0, longest: 0, sessions: new Set(), identical: true };
+    repeat.calls += run.count;
+    repeat.longest = Math.max(repeat.longest, run.count);
+    repeat.sessions.add(session.id);
+    repeat.identical &&= run.identical;
+    repeats.set(described(run), repeat);
   }
 }
+printTop(
+  'The same tool and command five or more times in a row, edits left out (calls, sessions, longest run; "same input" when every input matched)',
+  [...repeats].sort((a, b) => b[1].calls - a[1].calls),
+  ([label, repeat]) => `${times(repeat.calls)} ${inSessions(repeat.sessions.size)} ${times(repeat.longest)}  ${label}${repeat.identical ? "  same input" : ""}`,
+);

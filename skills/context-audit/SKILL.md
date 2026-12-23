@@ -1,6 +1,6 @@
 ---
 name: context-audit
-description: Measure what tools put into agent context, from the local Claude Code and Codex session logs, and turn the biggest costs into concrete fixes. Use it for /context-audit, "what's eating my context", "why do my sessions compact so fast", "token audit", "which tools are the noisiest", "are my agents polling", "make my skills cheaper", or before trimming a skill or script for size. Not for logging one slow or blocked step (use hiccups).
+description: Measure what tools put into agent context, from the local Claude Code and Codex session logs, and turn the biggest costs into concrete fixes. Use it for /context-audit, "what's eating my context", "why so many tokens", "any usage optimizations", "why do my sessions compact so fast", "which tools are the noisiest", "are my agents polling", or before trimming a skill or script for size. Not for logging one slow or blocked step (use hiccups).
 ---
 
 # Context audit
@@ -18,7 +18,7 @@ node <this skill's folder>/scripts/context-audit.mjs --since 7d [--project <path
 - `--since` takes `24h` (the default), `7d` or a time like `2026-01-31T09:00Z`. Use the window the user named; otherwise 7d.
 - `--project` keeps sessions whose working directory contains the substring. Use the repo's folder name when the user asks about "this project".
 - `--sessions` sets how many sessions the per-session table lists.
-- It reads `~/.claude/projects/` (with Agent subagents, shown as `<session>/<agent>`) and `~/.codex/sessions/`, read-only, in a second or two.
+- It reads `~/.claude/projects/` (with Agent subagents, shown as `<session>/<agent>`) and `~/.codex/sessions/`, read-only, in a few seconds for a heavy week.
 - Exit 2 means bad arguments, neither folder exists, or no session matched. On no match, widen `--since` or fix the `--project` substring, and rerun. Don't report an empty audit.
 
 ## 2. Read the numbers
