@@ -1,7 +1,11 @@
 // Shared by the other scripts here, not run directly: running git and gh, which GitHub repo this checkout
 // belongs to, the remote that points at a repo, and where the ledger and drafts live.
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => fail(error.message));
 
 export function fail(message, code = 2) {
   console.error(`${basename(process.argv[1], ".mjs")}: ${message}`);
@@ -46,6 +50,19 @@ export function stateDir() {
   const root = basename(common) === ".git" ? dirname(common) : git("rev-parse", "--show-toplevel");
   return join(root, ".agents", "maintainer-bar");
 }
+
+/** A folder in the state folder, created on first use with a .gitignore so none of it lands in a commit */
+export function stateFolder(...parts) {
+  const state = stateDir();
+  const folder = join(state, ...parts);
+  mkdirSync(folder, { recursive: true });
+  const ignore = join(state, ".gitignore");
+  if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
+  return folder;
+}
+
+// A single-branch clone has no refs/remotes/<remote>/<branch> unless the fetch names where to put it
+export const baseRefspecs = (remote, branches) => [...new Set(branches)].map((branch) => `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`);
 
 export const isBot = (user) => user?.type === "Bot" || /\[bot\]$/.test(user?.login ?? "");
 

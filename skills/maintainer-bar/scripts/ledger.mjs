@@ -5,16 +5,21 @@
 //
 //   node ledger.mjs archive [--repo <owner/name>]   move rows of merged and closed PRs to ledger-archive.md
 //   node ledger.mjs <n>                             print a PR's row
+//   node ledger.mjs note <n>... --note <text> [--head <sha> | --live] [--verdict <v>] [--replace]
+//       put <text> in front of each row's note, dropping the old note's oldest sentences to fit.
+//       --head (one PR) or --live (each PR's open head) also moves the row to that head and today's date.
+//       --replace drops the old note
 //
 // triage.mjs reads rows and pr-apply.mjs updates them through the exports below.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { fail, gh, repoName, sh, stateDir } from "./repo.mjs";
+import { fail, gh, repoName, stateDir, stateFolder } from "./repo.mjs";
 
 export const NOTE_LIMIT = 250;
 export const VERDICTS = ["ready as is", "cleaned up", "needs you"];
+const NOTE_USAGE = "ledger.mjs note <n>... --note <text> [--head <sha> | --live] [--verdict <v>] [--replace]";
 
 const TABLE = "| PR | Head reviewed | Verdict | Date | Notes |\n| --- | --- | --- | --- | --- |\n";
 const HEADER = `# Maintainer bar ledger
@@ -40,7 +45,7 @@ function rows(file) {
 }
 
 function write(file, header, list) {
-  mkdirSync(join(file, ".."), { recursive: true });
+  stateFolder();
   writeFileSync(file, header + list.map((row) => row.line).join("\n") + (list.length ? "\n" : ""));
 }
 
@@ -54,23 +59,32 @@ export function row(pr) {
   return rows(paths().ledger).find((r) => r.pr === Number(pr));
 }
 
-// Sets a PR's row, keeping its verdict and note when they're not given. New rows go on top.
-export function upsert({ pr, head, verdict, note, date = new Date().toLocaleDateString("en-CA") /* YYYY-MM-DD, local */ }) {
+// Earlier notes hold calls the reviewer still needs, so a new note goes in front and only the oldest
+// sentences are dropped to fit
+function prependNote(note, old) {
+  let kept = old;
+  let next = `${note} ${kept}`.trim();
+  while (next.length > NOTE_LIMIT && kept) {
+    const cut = kept.lastIndexOf(". ", kept.length - 2);
+    kept = cut === -1 ? "" : kept.slice(0, cut + 1);
+    next = `${note} ${kept}`.trim();
+  }
+  return next;
+}
+
+// Sets a PR's row, keeping its verdict and note when they're not given. A given note goes in front of the
+// old one unless replace is set. New rows go on top.
+export function upsert({ pr, head, verdict, note, replace = false, date = new Date().toLocaleDateString("en-CA") /* YYYY-MM-DD, local */ }) {
   if (note !== undefined && note.length > NOTE_LIMIT)
     throw new Error(`the note is ${note.length} characters. Keep it under ${NOTE_LIMIT} and put the rest in reports/${pr}.md`);
   const { ledger } = paths();
   const list = rows(ledger);
   const old = list.find((r) => r.pr === Number(pr));
   const [, , oldVerdict = "", , oldNote = ""] = old ? cells(old.line) : [];
-  const line = `| #${pr} | ${head.slice(0, 10)} | ${verdict ?? oldVerdict} | ${date} | ${escape(note ?? oldNote)} |`;
+  const text = note === undefined ? oldNote : replace ? note : prependNote(note, oldNote);
+  const line = `| #${pr} | ${head.slice(0, 10)} | ${verdict ?? oldVerdict} | ${date} | ${escape(text)} |`;
   write(ledger, HEADER, old ? list.map((r) => (r === old ? { pr: r.pr, line } : r)) : [{ pr: Number(pr), line }, ...list]);
   return line;
-}
-
-// A one-line warning when the state folder isn't ignored, so a stray `git add -A` can't put it in a PR
-export function ignoreWarning() {
-  const ignored = sh("git", ["check-ignore", "-q", join(stateDir(), "ledger.md")], { allowFail: true }).status === 0;
-  return ignored ? "" : "note: .agents/maintainer-bar/ isn't ignored. Add it to .git/info/exclude so it never lands in a commit";
 }
 
 function archive(repo) {
@@ -85,12 +99,43 @@ function archive(repo) {
   console.log(`Archived ${done.length} rows of merged or closed PRs (${done.map((r) => `#${r.pr}`).join(" ")}). ${list.length - done.length} rows left.`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" } } });
-  const [command] = positionals;
+function addNote(prs, values) {
+  if (!values.note || prs.length === 0 || !prs.every((n) => /^\d+$/.test(n))) fail(`usage: ${NOTE_USAGE}`);
+  if (values.head && (values.live || prs.length > 1)) fail("--head moves one PR. Use --live for several");
+  if (values.verdict && !VERDICTS.includes(values.verdict)) fail(`--verdict is one of: ${VERDICTS.join(", ")}`);
+  if (values.note.length > NOTE_LIMIT) fail(`the note is ${values.note.length} characters. Keep it under ${NOTE_LIMIT} and put the rest in reports/<n>.md`);
+
+  const heads = values.live
+    ? new Map(gh("pr", "list", "--repo", repoName(values.repo), "--author", "@me", "--state", "open", "--limit", "500", "--json", "number,headRefOid").map((pr) => [String(pr.number), pr.headRefOid]))
+    : new Map();
+  const moved = values.head !== undefined || values.live;
+  for (const n of prs) {
+    if (values.live && !heads.has(n)) fail(`#${n} isn't one of your open PRs`, 1);
+    const old = row(n);
+    if (!old && !moved) fail(`#${n} has no row. Pass --head <sha> or --live`, 1);
+    const [, oldHead, , oldDate] = old ? cells(old.line) : [];
+    const head = values.head ?? heads.get(n) ?? oldHead;
+    // A note on its own isn't a review, so the row keeps its date
+    console.log(upsert({ pr: n, head, verdict: values.verdict, note: values.note, replace: values.replace, date: moved ? undefined : oldDate }));
+  }
+}
+
+// Node resolves symlinks in import.meta.url but not in argv, and skills are often installed as symlinks
+if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      repo: { type: "string" },
+      note: { type: "string" },
+      head: { type: "string" },
+      live: { type: "boolean", default: false },
+      verdict: { type: "string" },
+      replace: { type: "boolean", default: false },
+    },
+  });
+  const [command, ...rest] = positionals;
   if (command === "archive") archive(repoName(values.repo));
+  else if (command === "note") addNote(rest, values);
   else if (/^\d+$/.test(command ?? "")) console.log(row(command)?.line ?? `#${command} has no row`);
-  else fail("usage: ledger.mjs archive | ledger.mjs <pr>");
-  const warning = ignoreWarning();
-  if (warning) console.log(warning);
+  else fail(`usage: ledger.mjs archive | ledger.mjs <pr> | ${NOTE_USAGE}`);
 }
