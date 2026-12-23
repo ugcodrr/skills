@@ -15,10 +15,16 @@
 // Prints `LEVEL  file:line  message`. ERROR = a rule is broken, WARN = needs judgment.
 // Exits 1 on any ERROR, 0 otherwise, 2 when it couldn't check.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`check-diff: ${error.message}`);
+  process.exit(2);
+});
 
 const { values: options } = parseArgs({ options: { base: { type: "string" }, head: { type: "string" } } });
 
@@ -43,11 +49,13 @@ const stop = (message) => {
 const root = tryGit("rev-parse", "--show-toplevel")?.trim();
 if (!root) stop("not inside a git repository.");
 process.chdir(root);
+if (!tryGit("rev-parse", "--verify", "--quiet", "HEAD")) stop("no commits yet, so there's no base to compare with.");
 
-const KNOWN_KEYS = ["verify", "protected", "licenseHeader", "deny", "americanSpelling", "commentBlockLines"];
+const KNOWN_KEYS = ["verify", "protected", "licenseHeader", "deny", "americanSpelling", "commentBlockLines", "commentDensity", "endOfLineComments"];
 const SETTINGS = ".agents/self-review.json";
 const configFiles = [join(homedir(), SETTINGS), SETTINGS].filter((path) => existsSync(path));
 const config = Object.assign({}, ...configFiles.map(readConfig));
+for (const key of ["protected", "deny"]) if (config[key] && !Array.isArray(config[key])) stop(`"${key}" in the settings must be a list.`);
 const commentLimit = config.commentBlockLines ?? 2;
 const licenseHeader = config.licenseHeader && settingRegExp(config.licenseHeader.pattern, "licenseHeader.pattern", "m");
 
@@ -97,7 +105,8 @@ const addedByFile = readAddedLines();
 
 const headText = (path) => {
   if (options.head) return tryGit("show", `${options.head}:${path}`);
-  return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+  // A submodule or a symlink to a folder is a changed path with no text of its own
+  return existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
 };
 const baseText = (path) => tryGit("show", `${mergeBase}:${path}`);
 
@@ -138,7 +147,7 @@ if (licenseHeader) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// Added lines: conflict markers, secrets, deny patterns, to-do markers, debug leftovers
+// Added lines: conflict markers, secrets, deny patterns, to-do markers, debug leftovers, suppressions
 
 const SECRETS = [
   [/-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/, "a private key"],
@@ -170,6 +179,10 @@ const DEBUG = [
   [/\.php$/, /\b(var_dump|dd)\(/],
   [/\.exs?$/, /\bIEx\.pry\b/, /\bIO\.inspect\(/],
 ];
+const SUPPRESSION = new RegExp([
+  String.raw`(?:\/\/|\/\*|#|--)\s*(?:(?:eslint|oxlint)-disable|biome-ignore|@ts-(?:ignore|expect-error|nocheck)|nolint\b|noqa\b|type:\s*ignore|pyright:\s*ignore|pylint:\s*disable|rubocop:disable|shellcheck\s+disable|phpcs:(?:ignore|disable)|@phpstan-ignore|swiftlint:disable)`,
+  String.raw`^\s*(?:#!?\[allow\(|@Suppress(?:Warnings)?\(|#pragma\s+warning\s+disable)`,
+].join("|"));
 const hasShebang = (change) => (headText(change.path) ?? "").startsWith("#!");
 const isScript = (change) => /(^|\/)(scripts|bin)\//.test(change.path) || hasShebang(change);
 
@@ -178,8 +191,9 @@ for (const change of live) {
   const isGenerated = generated.has(change.path);
   const [, leftovers, prints] = DEBUG.find(([files]) => files.test(change.path)) ?? [];
   const debug = [leftovers, isScript(change) ? undefined : prints].filter(Boolean);
-  const todo = COMMENT_STYLES.some(([files]) => files.test(change.path)) ? TODO_IN_CODE : TODO_IN_PROSE;
-  const hits = { conflict: [], todo: [], debug: [] };
+  const isCode = COMMENT_STYLES.some(([files]) => files.test(change.path));
+  const todo = isCode ? TODO_IN_CODE : TODO_IN_PROSE;
+  const hits = { conflict: [], todo: [], debug: [], suppression: [] };
 
   for (const [n, line] of lines) {
     const where = `${change.path}:${n}`;
@@ -197,11 +211,16 @@ for (const change of live) {
     if (isGenerated) continue;
     if (todo.test(line)) hits.todo.push(n);
     if (debug.some((regex) => regex.test(line))) hits.debug.push(n);
+    if (isCode && SUPPRESSION.test(line)) hits.suppression.push(n);
   }
 
   if (hits.conflict.length) report("ERROR", `${change.path}:${hits.conflict[0]}`, `conflict markers (${lineList(hits.conflict)}). Finish the merge by hand`);
   if (hits.todo.length) report("ERROR", `${change.path}:${hits.todo[0]}`, `to-do marker on an added line (${lineList(hits.todo)}). Do the work now, or drop the note and list the follow-up in your report`);
   if (hits.debug.length) report("WARN", `${change.path}:${hits.debug[0]}`, `debug leftover? (${lineList(hits.debug)}): a print, breakpoint or focused test. Remove it unless it's the program's real output`);
+  if (hits.suppression.length) {
+    const first = lines.find(([n]) => n === hits.suppression[0])[1].trim().slice(0, 80);
+    report("WARN", `${change.path}:${hits.suppression[0]}`, `lint or type suppression added (${lineList(hits.suppression)}), first "${first}". Fix the code instead, or give it a specific reason a reviewer would accept and name it in the report`);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -245,18 +264,38 @@ for (const change of changes) {
 // ---------------------------------------------------------------------------------------------------
 // Comment blocks, reformatting, spelling
 
+const density = { files: 0, lines: 0, comments: 0 };
+
 for (const change of authored) {
   const style = COMMENT_STYLES.find(([regex]) => regex.test(change.path))?.[1];
   const own = new Set(added(change).map(([n]) => n));
   if (!style || own.size === 0) continue;
   const usageHeader = isScript(change) ? (hasShebang(change) ? 2 : 1) : undefined;
-  const long = commentBlocks((headText(change.path) ?? "").split("\n"), style).filter(
-    ({ start, lines, text }) => start !== usageHeader && text > commentLimit && lines.filter((_, k) => own.has(start + k)).length * 2 > lines.length,
-  );
+  const source = (headText(change.path) ?? "").split("\n");
+  const blocks = commentBlocks(source, style).filter(({ start }) => start !== usageHeader);
+  const long = blocks.filter(({ start, lines, text }) => text > commentLimit && lines.filter((_, k) => own.has(start + k)).length * 2 > lines.length);
   if (long.length > 0) {
     const spans = long.map(({ start, lines }) => `${start}-${start + lines.length - 1}`).join(", ");
     report("WARN", `${change.path}:${long[0].start}`, `${long.length === 1 ? "comment block" : `${long.length} comment blocks`} over ${commentLimit} lines (lines ${spans}). Cut ${long.length === 1 ? "it" : "each"} to the line or two of reason the code can't show, or delete it. Required API docs and license headers stay`);
   }
+  if (config.endOfLineComments === false) {
+    const trailing = added(change).filter(([, line]) => isTrailingComment(line, style)).map(([n]) => n);
+    if (trailing.length > 0)
+      report("ERROR", `${change.path}:${trailing[0]}`, `end-of-line comment (${lineList(trailing)}). If it states a constraint the code can't show, move it to its own line above the code; otherwise delete it`);
+  }
+  if ("A?".includes(change.status)) {
+    density.files++;
+    density.lines += source.filter((line) => line.trim()).length;
+    density.comments += blocks.reduce((sum, block) => sum + block.text, 0);
+  }
+}
+
+const densityRule = config.commentDensity;
+const perThousand = density.lines ? Math.round((density.comments / density.lines) * 1000) : 0;
+if (densityRule && density.lines >= (densityRule.minLines ?? 300)) {
+  const level = perThousand > (densityRule.error ?? Infinity) ? "ERROR" : perThousand > (densityRule.warn ?? Infinity) ? "WARN" : undefined;
+  if (level)
+    report(level, "added files", `${perThousand} comment lines per 1,000 in the files this branch adds (limit ${level === "ERROR" ? densityRule.error : densityRule.warn}). Delete the comments that label, restate or narrate first, then the ones a clearer name would replace`);
 }
 
 for (const change of authored) {
@@ -276,7 +315,9 @@ if (config.americanSpelling) {
     if (!SPELLED.test(change.path)) continue;
     const found = new Map();
     for (const [n, line] of added(change)) {
-      for (const swap of britishIn(line, BRITISH)) found.set(swap, [...(found.get(swap) ?? []), n]);
+      // GitHub Actions spells its status function cancelled()
+      const text = change.path.startsWith(".github/") ? line.replaceAll("cancelled()", "") : line;
+      for (const swap of britishIn(text, BRITISH)) found.set(swap, [...(found.get(swap) ?? []), n]);
     }
     if (found.size === 0) continue;
     const words = [...found].map(([swap, lines]) => `${swap} (${lineList(lines)})`).join(", ");
@@ -311,6 +352,10 @@ console.log(`base: ${base} (${baseReason}), merge-base ${short}`);
 console.log(`files: ${changes.length - untracked.length} changed${untracked.length ? `, ${untracked.length} untracked` : ""}${generated.size ? `, ${generated.size} generated or vendored (line checks skipped)` : ""}`);
 console.log(`config: ${configFiles.length ? configFiles.join(" over ") : "none, using defaults"}`);
 console.log(`verify: ${verifyHint()}`);
+if (densityRule) {
+  const limits = [densityRule.warn && `WARN above ${densityRule.warn}`, densityRule.error && `ERROR above ${densityRule.error}`].filter(Boolean).join(", ");
+  console.log(`comments: ${perThousand} per 1,000 lines in the ${density.files} files this branch adds (${density.comments} of ${density.lines}); ${limits} from ${densityRule.minLines ?? 300} lines`);
+}
 console.log("");
 
 for (const level of ["ERROR", "WARN"]) {
@@ -349,12 +394,12 @@ function resolveBase() {
   const created = branch &&
     tryGit("reflog", "show", "--format=%gs", `refs/heads/${branch}`)?.trim().split("\n").at(-1)?.match(/^branch: Created from (.+)$/)?.[1];
   if (created && created !== "HEAD" && tryGit("rev-parse", "--verify", "--quiet", `${created}^{commit}`))
-    return [created, `${branch} was created from it`];
+    return fresher(created, `${branch} was created from it`);
   // `checkout -b` records "Created from HEAD"; HEAD's reflog names what was checked out then
   if (created === "HEAD") {
     const moved = new RegExp(`^checkout: moving from (.+) to ${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
     const from = tryGit("reflog", "show", "--format=%gs", "HEAD")?.trim().split("\n").reverse().map((line) => line.match(moved)?.[1]).find(Boolean);
-    if (from && from !== branch && tryGit("rev-parse", "--verify", "--quiet", `${from}^{commit}`)) return [from, `${branch} was created from it`];
+    if (from && from !== branch && tryGit("rev-parse", "--verify", "--quiet", `${from}^{commit}`)) return fresher(from, `${branch} was created from it`);
   }
 
   // A pushed feature branch's own remote copy would make only the unpushed commits count, but on the default
@@ -386,11 +431,19 @@ function resolveBase() {
       consider(ref, Number(git("rev-list", "--count", `${mb}..HEAD`)), Number(git("rev-list", "--count", `${mb}..${ref}`)));
     }
   }
-  if (best) return [best[0], "nearest merge-base; pass --base if that's not the branch you started from"];
+  if (best) return fresher(best[0], "nearest merge-base; pass --base if that's not the branch you started from");
 
   const upstream = tryGit("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")?.trim();
   if (upstream) return [upstream, "the upstream; every other branch already has these commits"];
   return ["HEAD", "every branch already has these commits, so only uncommitted work counts; pass --base to review commits"];
+}
+
+// A local base that wasn't pulled would count merged work as this branch's, so its upstream wins when it's ahead
+function fresher(ref, reason) {
+  const upstream = tryGit("rev-parse", "--abbrev-ref", "--symbolic-full-name", `${ref}@{upstream}`)?.trim();
+  const [local, remote] = [ref, upstream].map((name) => name && tryGit("merge-base", name, "HEAD")?.trim());
+  const isAhead = local && remote && local !== remote && tryGit("merge-base", "--is-ancestor", local, remote) !== undefined;
+  return isAhead ? [upstream, `${reason}; ${ref} is behind it`] : [ref, reason];
 }
 
 function readNumstat(...flags) {
@@ -520,6 +573,8 @@ function tomlDeps(text) {
   const addSpecs = (owner, value) => {
     for (const [, spec] of value.matchAll(/["']([^"']+)["']/g)) deps.set(`${owner}: ${pep508Name(spec)}`, pep508Spec(spec));
   };
+  // Extras put a bracket inside the quotes: "uvicorn[standard]>=0.30"
+  const closesArray = (value) => value.replace(/"[^"]*"|'[^']*'/g, "").includes("]");
   let section = "";
   let array;
   for (const raw of (text ?? "").split("\n")) {
@@ -532,7 +587,7 @@ function tomlDeps(text) {
     }
     if (array) {
       addSpecs(array, line);
-      if (line.includes("]")) array = undefined;
+      if (closesArray(line)) array = undefined;
       continue;
     }
     const pair = line.match(/^["']?([\w.-]+)["']?\s*=\s*(.*)$/);
@@ -541,7 +596,7 @@ function tomlDeps(text) {
     const inTable = DEP_TABLE.test(section);
     if (value.startsWith("[") && (inTable || /(^|-)dependencies$/.test(key))) {
       addSpecs(`${section}.${key}`, value);
-      if (!value.includes("]")) array = `${section}.${key}`;
+      if (!closesArray(value)) array = `${section}.${key}`;
     } else if (inTable) deps.set(`${section}: ${key}`, value);
   }
   return deps;
@@ -579,6 +634,14 @@ function pep508Name(spec) {
 function pep508Spec(spec) {
   const name = spec.match(/^\s*[A-Za-z0-9][A-Za-z0-9._-]*/)?.[0];
   return name ? spec.slice(name.length).trim() || "(any)" : spec.trim();
+}
+
+// Lint and coverage directives are skipped, since most tools only read them at the end of the line
+function isTrailingComment(line, style) {
+  const code = line.replaceAll(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
+  if (/^\s*(\/\/|\/\*|\*|#|--)/.test(code) || SUPPRESSION.test(code) || /\b(prettier|istanbul|c8|v8)[- ]ignore\b|\bpragma\b/.test(code)) return false;
+  const marker = { slash: /\S\s+\/\/\s/, hash: /\S\s+#\s/, dash: /\S\s+--\s/ }[style];
+  return marker.test(code);
 }
 
 // Comment blocks (a /* */ block or a run of line comments), with the count of lines that hold text
