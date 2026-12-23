@@ -6,7 +6,7 @@
 //
 //   node thread-digest.mjs <session id, its first 8+ characters, or a .jsonl path>
 //
-// Looks in ~/.claude/projects/*/<id>*.jsonl and ~/.codex/sessions/**/rollout-*<id>*.jsonl.
+// Looks in ~/.claude/projects/*/<id>*.jsonl and rollout-*<id>*.jsonl under ~/.codex/sessions and archived_sessions.
 // Exits 0, or 2 when no single log matches.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -45,20 +45,20 @@ function findLog(id) {
       else if (entry.name.startsWith("rollout-") && entry.name.includes(id) && entry.name.endsWith(".jsonl")) found.push(path);
     }
   };
-  walk(join(home, ".codex", "sessions"));
+  for (const folder of ["sessions", "archived_sessions"]) walk(join(home, ".codex", folder));
   if (found.length === 1) return found[0];
   fail(found.length ? `${found.length} logs match ${id}; pass more of the id or a path:\n${found.join("\n")}` : `no log matches ${id}`);
 }
 
-const SECRETISH = /^[\w-]*[0-9a-f]{8}-[0-9a-f]{4}-|^[A-Za-z0-9_+=-]{32,}$/i;
+// UUIDs, long runs with a digit in them, and well-known key prefixes, wherever they sit in a word
+const SECRETISH = /[0-9a-f]{8}-[0-9a-f]{4}-[\w-]*|(?=[A-Za-z_+=-]*\d)[A-Za-z0-9_+=-]{32,}|\b(?:(?:sk|pk|ghp|gho|ghs|github_pat|glpat|xox[a-z])[-_]|AKIA)[\w-]{12,}/gi;
 function mask(text) {
   return text
     .replace(/\b(\w+)=("[^"]*"|'[^']*'|\S+)/g, (whole, name, value) => (/^[A-Z_][A-Z0-9_]*$/.test(name) && value.length > 3 ? `${name}=…` : whole))
+    .replace(/(\bmysql\w*\b[^\n;|&]*?\s-p)\S+/g, "$1…")
     .replace(/(\w+:\/\/)[^/\s@]*@/g, "$1")
     .replace(/(\w+:\/\/[^\s?#]+)\?\S*/g, "$1?…")
-    .split(/(\s+)/)
-    .map((word) => (SECRETISH.test(word) ? "…" : word))
-    .join("");
+    .replace(SECRETISH, "…");
 }
 
 const tilde = (path) => (path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path);
@@ -119,6 +119,7 @@ function claudeUserText(content) {
     .map((block) =>
       block.text
         .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
+        .replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "")
         .replace(/<local-command-[\w-]+>[\s\S]*?<\/local-command-[\w-]+>/g, "")
         .replace(/<command-message>[\s\S]*?<\/command-message>/g, "")
         .replace(/<command-(?:name|args)>([\s\S]*?)<\/command-(?:name|args)>/g, "$1"),
