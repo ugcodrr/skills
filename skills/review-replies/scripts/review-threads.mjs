@@ -14,9 +14,15 @@
 // any PR that's no longer open.
 // Exits 0 when nothing is waiting, 1 when something is, 2 when gh or git failed.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
+
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`review-threads: ${error.message}`);
+  process.exit(2);
+});
 
 const sh = (command, args) => {
   const result = spawnSync(command, args, { encoding: "utf8", maxBuffer: 256 << 20 });
@@ -28,7 +34,10 @@ const sh = (command, args) => {
 };
 
 const root = sh("git", ["rev-parse", "--show-toplevel"]).trim();
-const configPath = join(root, ".agents", "review-replies.json");
+// The main checkout's .agents holds the settings and state, so every worktree shares them and they outlive it
+const common = sh("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
+const home = basename(common) === ".git" ? dirname(common) : root;
+const configPath = [root, home].map((folder) => join(folder, ".agents", "review-replies.json")).find((path) => existsSync(path)) ?? "";
 const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : {};
 const { values: opts, positionals } = parseArgs({
   allowPositionals: true,
@@ -45,7 +54,7 @@ const remote =
     .split("\n")
     .map((line) => line.split(/\s+/))
     .find(([, url]) => new RegExp(`[/:]${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\.git)?/?$`, "i").test(url ?? ""))?.[0] ?? "origin";
-const dir = join(root, ".agents", "review-replies");
+const dir = join(home, ".agents", "review-replies");
 
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -66,9 +75,10 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
+if (positionals.some((n) => !/^#?\d+$/.test(n))) throw new Error("pass PR numbers, or none for every open PR");
 const numbers =
   positionals.length > 0
-    ? positionals.map(Number)
+    ? positionals.map((n) => Number(n.replace("#", "")))
     : JSON.parse(sh("gh", ["pr", "list", "--repo", repo, "--author", opts.author, "--state", "open", "--limit", "200", "--json", "number"])).map((pr) => pr.number);
 
 mkdirSync(dir, { recursive: true });
@@ -109,8 +119,10 @@ for (const number of numbers) {
   // Re-requesting a review hands it back to the reviewer, even with "changes requested" still showing
   const rerequested = (review) =>
     pr.timelineItems.nodes.some((event) => event.requestedReviewer?.login === review.author.login && event.createdAt > review.submittedAt);
+  const approvedLater = (review) => pr.reviews.nodes.some((r) => r.state === "APPROVED" && r.author?.login === review.author.login && r.submittedAt > review.submittedAt);
   const reviews = pr.reviews.nodes.filter(
-    (r) => r.author?.login !== me && !isBot(r.author) && r.submittedAt > mine && (r.body.trim() || r.state === "CHANGES_REQUESTED") && !rerequested(r),
+    (r) =>
+      r.author?.login !== me && !isBot(r.author) && r.submittedAt > mine && (r.body.trim() || r.state === "CHANGES_REQUESTED") && !rerequested(r) && !approvedLater(r),
   );
   const comments = pr.comments.nodes.filter((c) => c.author?.login !== me && !isBot(c.author) && c.createdAt > mine);
 
