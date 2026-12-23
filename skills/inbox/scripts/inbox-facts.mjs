@@ -17,6 +17,12 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`inbox-facts: ${error.message}`);
+  process.exit(2);
+});
+
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: { "no-gh": { type: "boolean", default: false } },
@@ -103,10 +109,11 @@ function github() {
     };
     const awaiting = pr.reviewThreads.nodes.filter(
       (thread) => !thread.isResolved && thread.comments.nodes[0]?.author?.login !== viewer,
-    ).length;
+    );
+    const askers = [...new Set(awaiting.map((thread) => thread.comments.nodes[0]?.author?.login ?? "ghost"))].join(", ");
     const checks = checkState(pr);
     if (pr.reviewDecision === "CHANGES_REQUESTED") flag(1, "changes requested");
-    if (awaiting) flag(1, `${awaiting} ${awaiting === 1 ? "thread awaits" : "threads await"} your reply`);
+    if (awaiting.length > 0) flag(1, `${awaiting.length} ${awaiting.length === 1 ? "thread awaits" : "threads await"} your reply (${askers})`);
     if (checks.failed.length) flag(2, `checks failing: ${checks.failed.join(", ")}`);
     if (pr.mergeable === "CONFLICTING") flag(2, "conflicts with its base");
 
@@ -262,8 +269,10 @@ function local(path) {
   }
   let saved = 0;
   let landed = 0;
-  if (remotes.length === 0) console.log("  no remotes: every commit exists only here");
-  else {
+  if (remotes.length === 0) {
+    needsYou++;
+    console.log("  no remotes: every commit exists only here");
+  } else {
     const exclude = [...known].map((tip) => `^${tip}`).join("\n");
     const unpushed = [];
     for (const ref of refs) {
@@ -287,7 +296,10 @@ function local(path) {
   }
   if (unfetched > 0) console.log(`  (${unfetched} live remote heads aren't fetched and might hold some of these commits)`);
 
-  for (const stash of lines(git("stash", "list", "--format=%gd %cr: %gs"))) console.log(`  ${stash}`);
+  for (const stash of lines(git("stash", "list", "--format=%gd %cr: %gs"))) {
+    needsYou++;
+    console.log(`  ${stash}`);
+  }
   const pushed = remotes.length ? `, ${saved} ${saved === 1 ? "branch" : "branches"} with every commit on a remote` : "";
   const merged = landed ? `, ${landed} at the head of a merged PR whose remote branch is gone` : "";
   console.log(`  ${clean} clean ${clean === 1 ? "worktree" : "worktrees"}${pushed}${merged}`);
