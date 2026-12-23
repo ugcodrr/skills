@@ -24,6 +24,7 @@ Probe kinds:
 - Cover what someone depends on: CLI output, API response bodies, generated files, rendered images, the shape of stored data (a schema or migration dump).
 - Print keyed objects, not arrays, when items can be added (`{"alice": {...}}` rather than `[{...}]`), so one insert doesn't shift every later index.
 - Keep probes offline. A probe that calls a live service compares the service, not the branch. Stub it or replay a recording.
+- When the branch changes how a derived input is built (a lookup table, a generated fixture), don't share a frozen copy: both sides would read the same one and report "identical". Have each side's probe build it from the raw inputs, and add a probe that compares the built copies.
 - Sample a big corpus (every 20th item). A full corpus runs twice and holds both sides' output.
 - Make `build` start clean (`rm -rf dist && ...`). A reused worktree keeps the last commit's output, and many compilers never delete output whose source is gone.
 - The exit code counts as output. A probe that exits nonzero on both sides is still compared, with a note. A `timing` probe that exits nonzero fails the run.
@@ -43,7 +44,7 @@ Both sides get the same values, so a difference comes from the code:
 
 Reading them:
 
-- Node: `node --import "$DIFF_PROOF_FREEZE" <entry>` preloads `scripts/freeze.mjs`, which freezes `Date`, seeds `Math.random` and makes `crypto.randomUUID` count up. In tests, `vi.setSystemTime` or `jest.useFakeTimers({ now })`.
+- Node: `node --import "$DIFF_PROOF_FREEZE" <entry>` preloads `scripts/freeze.mjs`, which freezes `Date`, seeds `Math.random` and makes `crypto.randomUUID` count up. `crypto.randomBytes` and `getRandomValues` stay random, so stub those in the probe. In tests, `vi.setSystemTime` or `jest.useFakeTimers({ now })`.
 - Python: `random.seed(int(os.environ["DIFF_PROOF_SEED"]))`, a clock library such as time-machine or freezegun for `DIFF_PROOF_NOW`, and `"PYTHONHASHSEED": "0"` in `env` so set order holds.
 - Anything else: pass the values as flags or config the program already takes.
 

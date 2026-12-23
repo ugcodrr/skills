@@ -34,5 +34,7 @@ Math.random = () => {
 
 let counter = 0;
 crypto.randomUUID = () => `00000000-0000-4000-8000-${(++counter).toString(16).padStart(12, "0")}`;
+// The global crypto is the Web Crypto object, not the node:crypto module
+Object.defineProperty(globalThis.crypto, "randomUUID", { value: crypto.randomUUID, configurable: true, writable: true });
 // Without this, `import { randomUUID } from "node:crypto"` keeps the real function
 syncBuiltinESMExports();
