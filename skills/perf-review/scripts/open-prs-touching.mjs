@@ -1,17 +1,23 @@
 #!/usr/bin/env node
 // Lists the open PRs that touch the given paths, so a finding or a fix doesn't duplicate work in flight.
-// A path ending in "/" matches everything under that folder. Read-only.
+// A folder matches everything under it, and a renamed file matches under its old path too. Read-only.
 //
 //   node open-prs-touching.mjs <path>... [--repo owner/name] [--json]
 //
 //   --repo  default: the GitHub repo of the current checkout (gh repo view)
 //   --json  print [{ path, prs: [{ number, author, branch, head, draft, title }] }]
 //
-// gh pr list returns at most 100 files per PR, so a PR at that cap is paged through the REST API,
-// which itself stops at 3,000 files. Exits 0 when no open PR touches any path, 1 when one does, and 2
+// gh pr list returns at most 100 files per PR and only a renamed file's new path, so a PR at that cap or
+// with a rename is paged through the REST API, which itself stops at 3,000 files. Exits 0 when no open PR touches any path, 1 when one does, and 2
 // when it couldn't check every open PR (gh failed, too many PRs, or a file list it couldn't complete).
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
+
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`open-prs-touching: ${error.message}`);
+  process.exit(2);
+});
 
 const PR_LIMIT = 1000;
 const GRAPHQL_FILE_CAP = 100;
@@ -28,7 +34,9 @@ const stop = (message) => {
 };
 
 if (positionals.length === 0) stop("usage: open-prs-touching.mjs <path>... [--repo owner/name] [--json]");
-const paths = positionals.map((path) => path.replace(/^\.\//, ""));
+const unusable = positionals.find((path) => path.startsWith("/") || /:\d+(-\d+)?$/.test(path));
+if (unusable) stop(`${unusable}: pass a repo-relative path with no :line`);
+const paths = positionals.map((path) => path.replace(/^\.\//, "").replace(/\/$/, ""));
 
 const gh = (args) => {
   try {
@@ -52,16 +60,17 @@ if (prs.length >= PR_LIMIT) incomplete.push(`${repo} has ${PR_LIMIT}+ open PRs; 
 
 for (const pr of prs) {
   pr.filenames = pr.files.map((file) => file.path);
-  if (pr.filenames.length < GRAPHQL_FILE_CAP) continue;
+  // An older gh has no changeType, so there a rename shows only under its new path
+  if (pr.filenames.length < GRAPHQL_FILE_CAP && !pr.files.some((file) => file.changeType === "RENAMED")) continue;
   try {
-    pr.filenames = gh(["api", "--paginate", `repos/${repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[].filename"]).split("\n").filter(Boolean);
+    pr.filenames = gh(["api", "--paginate", `repos/${repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[] | .filename, (.previous_filename // empty)"]).split("\n").filter(Boolean);
     if (pr.filenames.length >= REST_FILE_CAP) incomplete.push(`#${pr.number} has ${REST_FILE_CAP}+ files, past the API's limit`);
   } catch (error) {
     incomplete.push(`#${pr.number}'s file list couldn't be paged (${error.message})`);
   }
 }
 
-const matches = (file, path) => (path.endsWith("/") ? file.startsWith(path) : file === path);
+const matches = (file, path) => file === path || file.startsWith(`${path}/`);
 const result = paths.map((path) => ({
   path,
   prs: prs
