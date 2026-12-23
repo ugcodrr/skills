@@ -18,6 +18,12 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`audit: ${error.message}`);
+  process.exit(2);
+});
+
 const [, , url, outDir, width = "1440", prepPath] = process.argv;
 if (!url || !outDir) {
   console.error("usage: node audit.mjs <url> <outDir> [width] [prep.mjs]");
@@ -53,11 +59,11 @@ const result = await page.evaluate(
 );
 
 mkdirSync(outDir, { recursive: true });
-const { protocol, pathname } = new URL(url);
-const target = protocol === "file:" ? pathname.split("/").pop() : pathname;
+const { protocol, pathname, search, hash } = new URL(url);
+const target = `${protocol === "file:" ? pathname.split("/").pop() : pathname}${search}${hash}`;
 const slug = `${target.replace(/\W+/g, "-").replace(/^-|-$/g, "") || "root"}-${width}${process.env.TAG ? `-${process.env.TAG}` : ""}`;
 writeFileSync(join(outDir, `${slug}.json`), JSON.stringify(result, null, 1));
-await page.screenshot({ path: join(outDir, `${slug}.png`) });
+await page.screenshot({ path: join(outDir, `${slug}.png`), fullPage: true });
 await browser.close();
 
 for (const c of result) {

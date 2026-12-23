@@ -91,8 +91,9 @@ window.__gridlines = function (opts = {}) {
       }
       const range = document.createRange();
       range.selectNodeContents(n);
-      for (const r of range.getClientRects())
-        if (r.width > 1) items.push({ r, kind: "text", t: text.slice(0, 18) });
+      const lineRects = [...range.getClientRects()].filter((r) => r.width > 1);
+      const wraps = new Set(lineRects.map((r) => Math.round(r.top))).size > 1;
+      for (const r of lineRects) items.push({ r, kind: "text", t: text.slice(0, 18), wraps });
     }
 
     c.querySelectorAll("svg, img, input, [role='checkbox'], [role='switch']").forEach((el) => {
@@ -143,6 +144,7 @@ window.__gridlines = function (opts = {}) {
         right: Math.round(cr.right - R.r.right),
         rightKind: R.kind,
         rt: R.t,
+        wraps: Boolean(R.wraps),
         trailCenter: Math.round(cr.right - (R.r.left + R.r.right) / 2),
         centerSpread: +(Math.max(...centers) - Math.min(...centers)).toFixed(1),
       };
@@ -157,8 +159,9 @@ window.__gridlines = function (opts = {}) {
     };
 
     // Ragged-right text is not a trailing item. Only rows whose last item ends
-    // in the trailing quarter of the container take part in the trailing line.
-    const reachesTrailing = (e) => e.right < cr.width / 4;
+    // in the trailing quarter of the container, and isn't a line of a wrapped
+    // paragraph, take part in the trailing line.
+    const reachesTrailing = (e) => !e.wraps && e.right < cr.width / 4;
     const lines = {
       lead: dominant("left", (e) => e.leftKind !== "box")[0]?.px,
       iconCenter: dominant("iconCenter")[0]?.px,
