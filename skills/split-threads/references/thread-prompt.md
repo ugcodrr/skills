@@ -11,9 +11,11 @@ Goal: <the user-visible result, e.g. "the settings page lists active sessions, e
 
 Already on the base, don't redo it: <types, fields, routes, translation keys and constants by exact name, e.g. "`Session.lastSeenAt` in packages/db/src/session.ts", "`settings.sessions.title` in locales/en/app.json">.
 
-You own: <exact globs, e.g. apps/web/src/settings/sessions/**>. You may also add new keys to <translation files>. Put each one next to a related key, not at the end of a block, because end-of-block appends are what collide.
+You own: <exact globs, e.g. apps/web/src/settings/sessions/**>. You may also add new keys to <translation files>. If the keys are sorted, insert each one in order; otherwise put it next to a related key. Never append at the end of a block, because end-of-block appends are what collide.
 
 Don't edit: <other threads' globs>, <what the lead owns: lockfiles, shared config, the one-agent-at-a-time paths>. Don't add or upgrade dependencies. If you need a change there, say so in your report and don't make it.
+
+Reuse: <helpers, services, components and dependencies this slice should build on, by exact name, e.g. "`formatMoney` from packages/format, the `Table` component">. Search the codebase for anything else before writing a helper, and recommend a library in your report instead of hand-writing infrastructure.
 
 Done when your work is committed on your branch and `<verify command>` passes<, and you've looked at every screen you changed>. Don't merge, rebase or push.
 
