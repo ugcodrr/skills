@@ -1,6 +1,6 @@
 ---
 name: self-review
-description: Review your own branch before you hand it back or push it, and loop until it's clean. It runs the project's verify command and a diff checker, then one judgment pass. Use it before the last commit or hand-back of any task, and for "self-review", "review my diff", "is this ready", "double-check before I push", "check this against the rules", or a cleanup pass, even when no one asked for a review. Not for someone else's PR (a code review skill) or your open PRs (maintainer-bar).
+description: Review your own branch before you hand it back or push it, and loop until it's clean. It runs the project's verify command and a diff checker, then one judgment pass. Use it before the last commit or hand-back of any coding task, even if no one asked, and for "self-review", "review my diff", "do a quick review", "any final changes", "good to submit?", "check this against the rules". Not for someone else's PR, or your open PRs before a maintainer sees them (use maintainer-bar).
 ---
 
 # Self-review
@@ -17,8 +17,10 @@ Optional, in `.agents/self-review.json` in the project, over `~/.agents/self-rev
 - `deny`: regexes that must not appear on added lines, each with an optional `message` that says the fix.
 - `americanSpelling`: flag British spellings on added lines and in commit messages.
 - `commentBlockLines`: the longest comment block allowed before a WARN (default 2).
+- `commentDensity`: comment lines per 1,000 non-blank lines over all the code files the branch adds, as `warn` and `error` limits, once those files reach `minLines` (default 300). Count the project's own files to pick the limits.
+- `endOfLineComments`: `false` makes a comment after code on the same line an ERROR. Lint directives (`# noqa`, `//nolint`) are skipped.
 
-Without a file, the `protected`, `licenseHeader`, `deny` and `americanSpelling` checks are off and the rest still runs. Commit the file if the team shares the rules.
+Without a file, the `protected`, `licenseHeader`, `deny`, `americanSpelling` and `commentDensity` checks are off and the rest still runs. Commit the file if the team shares the rules.
 
 ## 1. Base
 
@@ -26,7 +28,7 @@ Without a file, the `protected`, `licenseHeader`, `deny` and `americanSpelling` 
 node <this skill's folder>/scripts/check-diff.mjs [--base <ref>] [--head <ref>]
 ```
 
-It's read-only and takes about a second. Run it now for its header. The `base:` line names the base it picked and the merge-base: the ref the branch was created from (per `git reflog`), else the branch with the nearest merge-base.
+It's read-only and takes about a second. Run it now for its header. The `base:` line names the base it picked and the merge-base: the ref the branch was created from (per `git reflog`), else the branch with the nearest merge-base. If that branch's upstream is ahead of it, the upstream is used.
 
 Review against the branch you started from, not the default branch, or a branch cut from another feature branch shows that branch's work as yours. If the pick isn't where you started, pass `--base <ref>` on every run. To read the diff yourself, run `git diff <the merge-base sha>`. It includes uncommitted changes, and `git status --short` lists untracked files.
 
@@ -61,8 +63,11 @@ Read the whole diff once against the project's own rules (its instructions, styl
 
 - **One concern.** Hunks the task didn't need go, including drive-by cleanup in files you only read.
 - **Reuse.** If you wrote something the codebase already has (a helper, a registry, a constant list), `git grep` for it and use the existing one.
-- **Names before comments.** If logic needs explaining, a better name or structure comes first. Keep a comment only for a constraint the code can't show. Delete any comment your change made false.
+- **Glue.** For each new cache, pool, lock, parser, retry loop or validation step, look for one in the package's own dependencies, then the lockfile, then a maintained library. Use one the project already has. Recommend a new one in the report, marked "needs OK".
+- **Names before comments.** If logic needs explaining, a better name or structure comes first. Keep a comment only for a constraint the code can't show: if you can't name the mistake it prevents, delete it. Delete any comment your change made false.
 - **No speculative handling.** No guards or fallbacks for cases that can't happen. Real failures skip, drop or throw, plainly.
+- **Failure paths.** Each new `catch` handles only the failure it expects and rethrows the rest. Each new outbound request has a timeout.
+- **Leftovers.** Delete the exports, helpers, dependencies and lint suppressions your change left unused.
 - **Tests.** Only for logic a later change could quietly break, and none that mocks the function under test and asserts on the mock.
 - **Removals.** Before deleting code that looked unused, search for callers, dynamic uses (string keys, reflection, config) and docs that name it.
 - **Output.** If users will see a change, look at it running. If a refactor should change nothing, prove it: the `diff-proof` skill if it's installed, otherwise the same inputs through the base and the branch.
