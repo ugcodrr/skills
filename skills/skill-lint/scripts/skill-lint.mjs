@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Checks agent skills against docs/STYLE.md: frontmatter, description length and triggers, body length,
-// links to files that don't exist, TODOs, private names and paths, British spelling and filler.
-// Read-only. Prints `LEVEL  file:line  message`; exits 1 on any ERROR, 0 otherwise.
+// links to files that don't exist, TODOs, private names and paths, British spelling and filler. Also the
+// repo's README and marketplace.json: skills they leave out, skills they list that don't exist, and
+// anything from personal/, which stays private.
+// Read-only. Prints `LEVEL  file:line  message`; exits 1 on any ERROR, 2 when it couldn't check, 0 otherwise.
 //
 //   node skill-lint.mjs                     every skill under ./skills (or ./ if it is one)
 //   node skill-lint.mjs skills/settle ...   just these skill folders, or folders of skills
@@ -12,6 +14,12 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+
+// Exit 1 means findings, so a bad flag or settings file must not end that way
+process.on("uncaughtException", (error) => {
+  console.error(`skill-lint: ${error.message}`);
+  process.exit(2);
+});
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -68,11 +76,13 @@ const report = (level, file, line, message) =>
   findings.push({ level, where: line ? `${relative(".", file)}:${line}` : relative(".", file), message });
 
 const roots = positionals.length ? positionals : [existsSync("skills") ? "skills" : "."];
-const skills = roots.flatMap((root) => findSkills(resolve(root)));
-if (skills.length === 0) {
-  console.error(`skill-lint: no SKILL.md under ${roots.join(", ")}`);
+const found = roots.map((root) => findSkills(resolve(root)));
+const empty = roots.filter((_, index) => found[index].length === 0);
+if (empty.length > 0) {
+  console.error(`skill-lint: no SKILL.md under ${empty.join(", ")}`);
   process.exit(2);
 }
+const skills = found.flat();
 
 const repoRoot = findRepoRoot(skills[0]);
 const readme = repoRoot && existsSync(join(repoRoot, "README.md")) ? readFileSync(join(repoRoot, "README.md"), "utf8") : undefined;
@@ -80,6 +90,7 @@ const marketplacePath = repoRoot && join(repoRoot, ".claude-plugin", "marketplac
 const marketplace = marketplacePath && existsSync(marketplacePath) ? JSON.parse(readFileSync(marketplacePath, "utf8")) : undefined;
 
 for (const dir of skills) lintSkill(dir);
+lintListings();
 
 for (const { level, where, message } of findings) console.log(`${level.padEnd(5)}  ${where}  ${message}`);
 const errors = findings.filter((finding) => finding.level === "ERROR").length;
@@ -103,8 +114,7 @@ function findRepoRoot(from) {
 
 function lintSkill(dir) {
   const file = join(dir, "SKILL.md");
-  const text = readFileSync(file, "utf8");
-  const lines = text.split("\n");
+  const lines = readLines(file);
   const folder = basename(dir);
 
   if (lines[0] !== "---") return report("ERROR", file, 1, "no frontmatter: the file must start with ---");
@@ -144,6 +154,7 @@ function lintSkill(dir) {
     lintText(textFile, textFile === file ? bodyStart : 0, dir);
   }
 
+  if (dirname(dir) === join(repoRoot ?? "", "personal")) return;
   if (readme && !readme.includes(`skills/${folder}/`)) report("WARN", file, 0, "no row in README.md's skills table");
   if (marketplace) {
     const listed = marketplace.plugins?.some((plugin) =>
@@ -153,21 +164,42 @@ function lintSkill(dir) {
   }
 }
 
+/** Rows and plugin entries that outlived their skill, or that would publish a personal one */
+function lintListings() {
+  const listings = [
+    ["README.md", [...(readme ?? "").matchAll(/\]\(((?:skills|personal)\/[^)#\s]+)\)/g)].map(([, path]) => path)],
+    [join(".claude-plugin", "marketplace.json"), (marketplace?.plugins ?? []).flatMap((plugin) => plugin.skills ?? []).map((path) => join(path, "SKILL.md"))],
+  ];
+  for (const [name, paths] of listings) {
+    for (const path of paths) {
+      if (path.startsWith("personal/")) report("ERROR", join(repoRoot, name), 0, `lists ${path}; personal/ stays private`);
+      else if (!existsSync(join(repoRoot, path))) report("ERROR", join(repoRoot, name), 0, `lists ${path}, which doesn't exist`);
+    }
+  }
+}
+
+/** Without the empty string a final newline leaves, or the \r of a CRLF file */
+function readLines(file) {
+  return readFileSync(file, "utf8").replace(/\r?\n$/, "").split(/\r?\n/);
+}
+
 function lintText(file, firstLine, skillDir) {
   const isMarkdown = file.endsWith(".md");
-  const lines = readFileSync(file, "utf8").split("\n");
+  const lines = readLines(file);
   let inFence = false;
   lines.forEach((line, index) => {
     const at = index + 1;
     if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
-    if (/\b(T[O]DO|F[I]XME)\b/.test(line)) report("ERROR", file, at, "to-do or fix-me marker");
+    if (/\b(T[O]DO|F[I]XME)\b(?!\.md)/.test(line)) report("ERROR", file, at, "to-do or fix-me marker");
     for (const pattern of denyPatterns) {
       if (pattern.test(line)) report("ERROR", file, at, `private name or path (${pattern.source})`);
     }
     const prose = isMarkdown && !inFence ? line.replace(/`[^`]*`/g, "") : "";
     for (const word of prose.match(/[A-Za-z]+/g) ?? []) {
-      const american = BRITISH[word.toLowerCase()];
-      if (american) report("WARN", file, at, `British spelling "${word}", use "${american}"`);
+      const lower = word.toLowerCase();
+      if (!Object.hasOwn(BRITISH, lower)) continue;
+      const american = BRITISH[lower];
+      report("WARN", file, at, `British spelling "${word}", use "${american}"`);
     }
     if (index < firstLine && file.endsWith("SKILL.md")) return;
     if (!isMarkdown) return;
