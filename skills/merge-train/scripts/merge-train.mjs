@@ -72,7 +72,7 @@ if (opts.check) {
   if (!state) fail("no state.json yet: run merge-train.mjs first");
   const heads = remoteHeads(remote);
   const live = new Map(
-    listOpen(state.author, "number,headRefOid,baseRefName,author")
+    listOpen(state.author, "number,headRefOid,baseRefName,author,isDraft")
       .filter((pr) => state.bots || !isBot(pr))
       .map((pr) => [String(pr.number), pr]),
   );
@@ -85,6 +85,7 @@ if (opts.check) {
     const changes = [];
     if (now.headRefOid !== recorded.head) changes.push(`head ${short(recorded.head)} -> ${short(now.headRefOid)}`);
     if (now.baseRefName !== recorded.base) changes.push(`base ${recorded.base} -> ${now.baseRefName}`);
+    if (recorded.draft !== undefined && now.isDraft !== recorded.draft) changes.push(now.isDraft ? "now a draft" : "now ready for review");
     if (changes.length > 0) moved.push({ number, changes });
   }
   const closed = Object.keys(state.prs).filter((number) => !live.has(number));
@@ -109,7 +110,7 @@ if (opts.check) {
   console.log(`Closed or merged (${closed.length}): ${closed.map((n) => `#${n}`).join(" ")}`);
   console.log(`\n${stalePairs} of the plan's ${state.pairs.length} conflicting pairs involve a moved or closed PR or one stacked on it.`);
   const fresh = movedTrunks.length === 0 && moved.length === 0 && added.length === 0 && closed.length === 0;
-  console.log(fresh ? "Fresh: plan.md matches the live PRs." : "Stale: rerun merge-train.mjs before acting on plan.md.");
+  console.log(fresh ? "Fresh: plan.md matches the live PRs, apart from their checks, which this doesn't read." : "Stale: rerun merge-train.mjs before acting on plan.md.");
   process.exit(fresh ? 0 : 1);
 }
 
@@ -122,7 +123,8 @@ const prs = listOpen(author, fields)
 
 // Stacks can sit on PRs outside the author filter, so read every open PR's branch
 const everyOpen = author === "any" ? prs : listOpen("any", "number,headRefName,baseRefName,isCrossRepository");
-const prByHead = new Map(everyOpen.filter((pr) => !pr.isCrossRepository).map((pr) => [pr.headRefName, pr.number]));
+// A release PR's head is the default branch, and no PR into that branch is stacked on it
+const prByHead = new Map(everyOpen.filter((pr) => !pr.isCrossRepository && pr.headRefName !== defaultBranch).map((pr) => [pr.headRefName, pr.number]));
 const scope = new Map(prs.map((pr) => [pr.number, pr]));
 const baseOf = new Map([...everyOpen.map((pr) => [pr.number, pr.baseRefName]), ...prs.map((pr) => [pr.number, pr.baseRefName])]);
 const parentOf = (number) => prByHead.get(baseOf.get(number));
@@ -262,62 +264,55 @@ if (opts.only) {
 
 const all = [...info.values()];
 const ready = all.filter((i) => !i.pr.isDraft && !i.parent && !i.gone && i.trunkConflicts.length === 0 && i.failing.length === 0);
+// A stacked PR can merge cleanly into its parent while its chain conflicts with the base, so list each file at
+// the layer where it first conflicts
+const newTrunkConflicts = (i) => i.trunkConflicts.filter((file) => !info.get(i.parent)?.trunkConflicts.includes(file));
 const into = (i) => (i.trunk === defaultBranch ? "" : ` (into ${i.trunk})`);
+const firstFew = (names) => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+const section = (heading, items, ...intro) => (items.length > 0 ? [`## ${heading}`, "", ...intro.flatMap((line) => [line, ""]), ...items, ""] : []);
 const lines = [
   `# Merge train for ${repo}, ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`,
   "",
   `${defaultBranch} ${short(trunkTip.get(defaultBranch) ?? heads.get(defaultBranch) ?? "")}. ${prs.length} open PRs${author === "any" ? "" : ` by ${author}`}${opts.bots ? "" : " (bots left out)"}; ${pairs.size} pairs share a file, ${realConflicts.length} of them conflict, and ${pairConflicts.length - realConflicts.length} more only in lockfiles.`,
   "",
-  "## Ready, no conflicts with anything open",
-  "",
-  ...(lockfileCount.size ? ["Whichever of a lockfile-only pair merges second regenerates the lockfile.", ""] : []),
-  ...ready.filter((i) => !conflictCount.has(i.pr.number)).map((i) => `- ${title(i.pr.number)}${into(i)}${lockfileNote(i.pr.number)}${i.pending.length ? ` (checks running: ${i.pending.join(", ")})` : ""}`),
-  "",
-  "## Ready, but conflicts with another open PR",
-  "",
-  "Whichever merges second needs the conflict fixed (see the pairs below).",
-  "",
-  ...ready
-    .filter((i) => conflictCount.has(i.pr.number))
-    .toSorted((a, b) => conflictCount.get(a.pr.number) - conflictCount.get(b.pr.number))
-    .map((i) => `- ${title(i.pr.number)}${into(i)}: ${conflictCount.get(i.pr.number)} conflicting PR(s)${lockfileNote(i.pr.number)}`),
-  "",
-  "## Stacks (merge the parent first, then restack the child)",
-  "",
-  ...all
-    .filter((i) => i.parent)
-    .map((i) => {
+  ...section(
+    "Ready, no conflicts with anything open",
+    ready.filter((i) => !conflictCount.has(i.pr.number)).map((i) => `- ${title(i.pr.number)}${into(i)}${lockfileNote(i.pr.number)}${i.pending.length ? ` (checks running: ${firstFew(i.pending)})` : ""}`),
+    ...(lockfileCount.size > 0 ? ["Whichever of a lockfile-only pair merges second regenerates the lockfile."] : []),
+  ),
+  ...section(
+    "Ready, but conflicts with another open PR",
+    ready
+      .filter((i) => conflictCount.has(i.pr.number))
+      .toSorted((a, b) => conflictCount.get(a.pr.number) - conflictCount.get(b.pr.number))
+      .map((i) => `- ${title(i.pr.number)}${into(i)}: ${conflictCount.get(i.pr.number)} conflicting PR(s)${lockfileNote(i.pr.number)}`),
+    "Whichever merges second needs the conflict fixed (see the pairs below).",
+  ),
+  ...section("Stacks (merge the parent first, then restack the child)", [
+    ...all.filter((i) => i.parent).map((i) => {
       const chain = [...ancestors(i.pr.number).toReversed(), i.pr.number].map((n) => `#${n}`).join(" -> ");
       const parentHead = scope.get(i.parent)?.headRefOid ?? heads.get(baseOf.get(i.pr.number));
       const trunkNote = i.trunkConflicts.length ? `; with its parent it conflicts with ${i.trunk} in ${i.trunkConflicts.join(", ")}` : "";
       return `- ${chain}: ${i.pr.title}. Parent tip ${parentHead ? short(parentHead) : "unknown"}${trunkNote}`;
     }),
-  ...all.filter((i) => i.gone).map((i) => `- ${title(i.pr.number)}: based on ${i.pr.baseRefName}, which no longer exists (merged? then retarget it)`),
-  "",
-  "## Conflicts with its base branch (merge the base in, or rebase, first)",
-  "",
-  ...all.filter((i) => i.trunkConflicts.length && !i.parent).map((i) => `- ${title(i.pr.number)}: ${i.trunkConflicts.join(", ")} (${i.behind} commits behind ${i.trunk})`),
-  "",
-  "## PR heads behind their branch (push a new commit, even an empty one, so GitHub catches up)",
-  "",
-  "The rest of this plan tests the PR heads, which is what a merge would take.",
-  "",
-  ...stuck.map((pr) => `- ${title(pr.number)}: the PR is at ${short(pr.headRefOid)}, ${pr.headRefName} at ${short(heads.get(pr.headRefName))}`),
-  "",
-  "## Failing checks",
-  "",
-  ...all.filter((i) => i.failing.length).map((i) => `- ${title(i.pr.number)}: ${i.failing.join(", ")}`),
-  "",
-  "## Drafts",
-  "",
-  ...all.filter((i) => i.pr.isDraft).map((i) => `- ${title(i.pr.number)}`),
-  "",
-  "## Conflicting pairs",
-  "",
-  "| PRs | Files |",
-  "|---|---|",
-  ...realConflicts.map(({ a, b, files }) => `| #${a} and #${b} | ${files.join(", ")} |`),
-  "",
+    ...all.filter((i) => i.gone).map((i) => `- ${title(i.pr.number)}: based on ${i.pr.baseRefName}, which no longer exists (merged? then retarget it)`),
+  ]),
+  ...section(
+    "Conflicts with its base branch (merge the base in, or rebase, first)",
+    all.filter((i) => newTrunkConflicts(i).length > 0).map((i) => {
+      if (!i.parent) return `- ${title(i.pr.number)}: ${i.trunkConflicts.join(", ")} (${i.behind} commits behind ${i.trunk})`;
+      const chain = [...ancestors(i.pr.number).toReversed(), i.pr.number];
+      return `- ${title(i.pr.number)}: ${newTrunkConflicts(i).join(", ")} (stacked: ${chain.map((n) => `#${n}`).join(" -> ")}; merge ${i.trunk} into #${chain[0]} and carry it up, resolving it here)`;
+    }),
+  ),
+  ...section(
+    "PR heads behind their branch (push a new commit, even an empty one, so GitHub catches up)",
+    stuck.map((pr) => `- ${title(pr.number)}: the PR is at ${short(pr.headRefOid)}, ${pr.headRefName} at ${short(heads.get(pr.headRefName))}`),
+    "The rest of this plan tests the PR heads, which is what a merge would take.",
+  ),
+  ...section("Failing checks", all.filter((i) => i.failing.length > 0).map((i) => `- ${title(i.pr.number)}: ${firstFew(i.failing)}`)),
+  ...section("Drafts", all.filter((i) => i.pr.isDraft).map((i) => `- ${title(i.pr.number)}`)),
+  ...section("Conflicting pairs", realConflicts.map(({ a, b, files }) => `- #${a} and #${b}: ${files.join(", ")}`)),
 ];
 
 const notes = join(stateDir, "notes.md");
@@ -335,7 +330,7 @@ writeFileSync(
       author,
       bots: opts.bots,
       trunks: Object.fromEntries(trunkTip),
-      prs: Object.fromEntries(prs.map((pr) => [pr.number, { head: pr.headRefOid, headRefName: pr.headRefName, base: pr.baseRefName, parent: info.get(pr.number).parent ?? null }])),
+      prs: Object.fromEntries(prs.map((pr) => [pr.number, { head: pr.headRefOid, headRefName: pr.headRefName, base: pr.baseRefName, draft: pr.isDraft, parent: info.get(pr.number).parent ?? null }])),
       pairs: realConflicts.map(({ a, b }) => [a, b]),
     },
     null,
@@ -347,7 +342,7 @@ writeFileSync(
 const sections = [];
 for (const line of lines) {
   if (line.startsWith("## ")) sections.push([line.slice(3), 0]);
-  else if (sections.length && /^(- |\| #)/.test(line)) sections.at(-1)[1]++;
+  else if (sections.length && line.startsWith("- ")) sections.at(-1)[1]++;
 }
 console.log(lines[2]);
 for (const [name, count] of sections) if (count && !name.startsWith("Notes")) console.log(`${name}: ${count}`);

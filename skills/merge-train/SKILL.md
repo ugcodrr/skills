@@ -1,113 +1,75 @@
 ---
 name: merge-train
-description: Plan and carry out merging a GitHub repo's open PRs. It finds which are ready, which conflict and which are stacked, then does the git work that order needs. Use it for "what can merge", "merge order", "which PRs conflict", "is the plan still current", "carry this fix up the stack", "restack after the parent merged", "fold these fixups", "link the stack", or before merging a PR that shares files with others. Not for reviewing a PR (self-review) or cleanup after merges (worktree-sweep).
+description: Plan and carry out merging a GitHub repo's open PRs. It finds which are ready, which conflict and which are stacked, then does the git work that order needs. Use it for "what can merge", "which PRs are ready", "merge order", "is this safe to merge", "fix the merge conflicts", "carry this fix up the stack", "restack after the parent merged", "fold these fixups". Not for reviewing a PR's code (use self-review) or cleanup after merges (use worktree-sweep).
 ---
 
 # Merge train
 
-Answer what can merge now, in what order, and what has to change first. Then do the git work that order needs. Run only the sections the request calls for.
+Answer what can merge now, in what order, and what has to change first. Then do the git work that order needs. Run only the section the request calls for.
 
-The scripts run from the root of any checkout of the repo as `node <this skill's folder>/scripts/<name>.mjs`. They need `gh` logged in and git 2.38 or newer.
+- Don't merge, comment on, close or retarget a PR without the user's OK, and never push to someone else's.
+- Carry fixes up a pushed stack with merge commits, not a rebase. The only force-push is a restack's `--force-with-lease`, and each PR needs its own OK for that.
+- Ask for the pushes and the order in one batch, recommendation first (AskUserQuestion in Claude Code, otherwise one message with numbered options). In an unattended run push nothing, and list each push under "Needs you".
 
-## Rules
+The scripts run from any checkout of the repo as `node <this skill's folder>/scripts/<name>.mjs`, and need `gh` logged in and git 2.38 or newer. Settings are optional, in `.agents/merge-train.json` (see `references/merge-train.json`): `verify`, `author` (`@me` by default), `botAuthors` and `lockfiles`. `verify` runs in a fresh worktree, so it has to install dependencies too. Without it, take the command from the project's instructions.
 
-- Never push to someone else's PR. Never merge, comment on, review, close or retarget a PR without the user's OK.
-- Carry fixes up a pushed stack with merge commits, never a rebase. The only forced push is a restack's `--force-with-lease`, approved for that one PR.
-- Ask for the pushes and the order in one batch at a natural stop (AskUserQuestion in Claude Code, otherwise one message with numbered options), recommendation first. In an unattended run, push nothing and list each push under "Needs you".
-
-## Settings and state
-
-`.agents/merge-train.json` in the project, every key optional (example in `references/merge-train.json`):
-
-- `verify`: the command that proves a tree is good. It runs in a fresh worktree, so it installs dependencies itself (`npm ci && npm test`). Without it, read the command from the project's AGENTS.md, CLAUDE.md, CONTRIBUTING.md or package.json scripts. Pass it to `stack-up.mjs` as `--verify`, and put it where `restack.mjs` prints `<the project's verify command>`.
-- `author`: whose PRs to plan, a login, `@me` (the default) or `any`.
-- `botAuthors`: logins to leave out, on top of the ones gh marks as bots.
-- `lockfiles`: file names whose conflicts are only counted. It replaces the built-in list.
-
-State lives in `.agents/merge-train/` in the main checkout, which the script keeps out of git: `plan.md`, `state.json`, `cache.json` and `notes.md`. Write `notes.md` by hand for conflicts git can't see (two PRs that merge cleanly but break together). The plan quotes it.
-
-## 1. Plan
+## Plan
 
 ```sh
 node <this skill's folder>/scripts/merge-train.mjs [--author <login>|any] [--bots]
 ```
 
-It only reads. The one thing it writes in git is each open PR's head as `refs/pr/<n>`, which worktree-sweep lists for deletion. It prints a count per section and writes `plan.md`. Read only the sections you need. The first run on a busy repo can take a minute. A rerun tests only what moved.
+It only reads, apart from fetching each PR's head as `refs/pr/<n>`. It prints a count per section and writes the detail to `.agents/merge-train/plan.md` in the main checkout. Read only the sections you need.
 
-- `--only 12 15` prints two lines per PR (its state against its base, then the open PRs it conflicts with, by file) and writes no plan.
-- `--check` says whether an existing `plan.md` is still current. Run it before trusting one. It takes a few seconds and writes nothing. Exit 1 means stale, and exit 2 with no `state.json` means there's no plan yet. Either way, rerun the plan.
-- Run the plan while a parent PR is still open, too. `state.json` is what remembers each child's parent for section 4.
+- `--only 12 15` answers for those PRs, two lines each, and writes no plan. Use it for "is this safe to merge".
+- `--check` says whether an existing plan is still current. Exit 1 means stale, so rerun the plan.
+- Plan while a parent PR is still open. The script remembers each child's parent for the restack.
 
-How to read `plan.md`:
+Know what "ready" covers: not a draft, not stacked, merges cleanly into its base, no failing check. It doesn't cover approval, so check `gh pr view <n> --json reviewDecision` when that matters. It doesn't cover sense either: skim each diff for a change nothing uses yet or a button with nothing behind it. For two PRs that merge cleanly but break together, write a line in `.agents/merge-train/notes.md`, which the plan quotes.
 
-- **Ready** means not a draft, not stacked, merges cleanly into its base and has no failing check. Checks can still be running (the line says so), and the script doesn't read reviews. When the answer depends on approval, check `gh pr view <n> --json reviewDecision`.
-- A check is judged by its latest run, so a superseded canceled run doesn't count as failing.
-- Only pairs that share a file and merge into the same branch are tested. A file that already conflicts with the base counts against that PR, not the pair.
-- Pairs that conflict only in lockfiles are counted, not listed. Whichever merges second regenerates its lockfile.
-- **PR heads behind their branch** means GitHub stopped updating the PR after a push, so reviewers and CI see an old diff. With the user's OK, push an empty commit to that branch, then run section 2 for the PR.
+## Carry a fix up a stack
 
-## 2. Carry a fix up a stack
+After pushing a change to a PR with others stacked on it:
 
 ```sh
-node <this skill's folder>/scripts/stack-up.mjs <pr> [--push] [--verify '<command>' | --no-verify] [--link]
+node <this skill's folder>/scripts/stack-up.mjs <pr> [--push] [--verify '<command>' | --no-verify]
 ```
 
-Run it after pushing a change to a PR that has PRs stacked on it (PRs whose base is its branch). It merges that branch into each PR above, one level at a time, without a worktree or moving a local branch.
+Without `--push` it's a dry run. Show that to the user. With `--push` it verifies every merged tip in a temporary worktree and pushes them all together only if every one passes. Use `--no-verify` only when these same merged trees just passed.
 
-1. Run it without `--push`. That's a dry run. Show it to the user and get their OK for the push.
-2. Run it with `--push`. It runs the verify command on every merged tip in one temporary worktree. Only if every run passes does it push all the merge commits, in one atomic fast-forward push.
-3. In T3 Code, link each PR you pushed to the thread with `link_pull_request`.
+Exit 1 says why it stopped. On a conflict it prints the merge to do by hand in a checkout of that branch. Resolve it, verify, push under the same OK, then run stack-up on that PR to carry it higher. In a conflicted lockfile, don't take one side and reinstall, which re-resolves every dependency. npm, pnpm and yarn read the conflict markers, so resolve the manifests and rerun the install (`npm install --package-lock-only`, `pnpm install --lockfile-only`, `yarn install`).
 
-When it stops (exit 1):
+## Restack after a parent squash-merges
 
-- **Verify failed:** nothing is pushed and the worktree stays for a look. Remove it before rerunning.
-- **A PR above isn't the user's and needs the merge:** nothing is merged. Report that PR instead.
-- **Conflict:** it stops at that level. With `--push` it still verifies and pushes the clean levels below, then prints the hand merge. Do it in a checkout of the child, and commit with `git commit --no-edit --cleanup=strip` (plain `--no-edit` keeps git's `# Conflicts:` lines). Verify, push with the same OK, then run stack-up for the child to carry it higher.
-
-Pass `--no-verify` only when the verify just passed on these same merged trees.
-
-## 3. Link the stack
-
-If the PRs form a GitHub stack (made with the `gh stack` extension, github/gh-stack), add `--link` to the `--push` run, or run `gh stack link <bottom pr> ... <top pr>`.
-
-- Pass PR numbers. Given branch names, it pushes them and opens PRs for any without one.
-- Never pass `--open`, which marks every PR ready for review, drafts too.
-- Don't use `gh stack submit` (pushes every branch and opens PRs) or `gh stack rebase` (rewrites the stack, which then needs a force-push).
-- Without `gh stack`, a stack is just PRs based on each other's branches. Suggest a line for each description ("Stacked on #12, merge that first") and add it only with the user's OK.
-
-## 4. After a parent squash-merges
+Check that it's needed. If `git merge-tree --write-tree <base> <child>` is clean, retargeting the child and merging the base into it gives the right diff with an ordinary push. Restack when that conflicts, or when the project wants a linear history.
 
 ```sh
 node <this skill's folder>/scripts/restack.mjs <child pr>
 ```
 
-It runs nothing. It lists the commits the child keeps and prints the restack: a rebase in a temporary worktree, a log check, the verify, and a `push --force-with-lease` pinned to the child's current head. If the parent merged with a merge commit, it says no rebase is needed.
+It runs nothing. It lists the commits the child keeps and prints the commands, ending in a push pinned to the child's current head. Get the OK, then run them in order. Stop before the push if the log shows a commit the script didn't list, or if verify fails.
 
-- Ask before running the push. It rewrites a pushed branch, and an OK for one PR isn't an OK for the next.
-- Run the printed commands in order. Stop before the push if the log check lists a commit the script didn't, or if the verify fails.
-- PRs stacked on the child need the same move after it, each with its own OK. The script prints their rebase lines.
-- If the rebase conflicts, resolve each file in the editor rather than taking one side of everything. When one side of a file has to stay whole (the other side moved that code elsewhere), use `git checkout --ours -- <path>` or `--theirs`. In a rebase, "ours" is the branch you're rebasing onto.
+Resolve a conflict file by file. Here "ours" is the branch you're moving onto. PRs stacked on the child need the same move afterwards, each with its own OK.
 
-## 5. Fold fixups into a local stack
+## Fold fixups into a local stack
+
+For an unpushed stack whose branches are joined by merges, which `git rebase --autosquash` can't fold:
 
 ```sh
 node <this skill's folder>/scripts/fold-stack.mjs --base <ref> <top branch> [--apply]
 ```
 
-For an unpushed stack whose branches are joined by merges (each child `git merge`s its parent), which `git rebase --autosquash` can't fold. A linear stack can use `git rebase -i --autosquash --update-refs` instead.
+Run `git fetch` first, since it refuses to rewrite a commit a remote already has. The dry run shows where each `fixup! <subject>` commit lands. `--apply` backs up every branch under `refs/fold-backup/` and moves them together. Read `references/fold-stack.md` when it stops, and for rewording, dropping or mapping commits. A linear stack can use `git rebase --autosquash --update-refs`.
 
-1. `git fetch` first. The script refuses to rewrite any commit a remote-tracking ref has, since a pushed branch is never folded. Use section 2 for it.
-2. Read `references/fold-stack.md` before the first run in a thread, and whenever the script stops. It covers rewording, `--map` lines, drops, and what each stop means.
-3. Run it without `--apply`. Each `fixup! <subject>` folds into the one commit in `<base>..` with that subject. Check the table it prints for each branch.
-4. Run it with `--apply`. It backs up each branch under `refs/fold-backup/<stamp>/` and moves them all in one transaction. It never pushes.
+## Rare cases
 
-## 6. After merges
+`references/github-stacks.md` covers linking PRs with `gh stack`, folding one PR into its parent, and a base GitHub won't change.
 
-Use the worktree-sweep skill if it's installed, to list the worktrees, branches and `refs/pr/*` refs that can go. Otherwise, for each merged PR, remove its worktree and local branch only when the worktree is clean and the PR's final head contains the branch's tip, and only after the user says yes.
+After merges, the `worktree-sweep` skill lists the worktrees, branches and `refs/pr/*` refs that can go.
 
 ## Report
 
-Lead with what can merge right now, then the stacks in order, then what needs a fix and from whom. Quote the conflicting files, not just PR numbers.
+Lead with what can merge right now, then the stacks in order, then what needs a fix and from whom. Name the conflicting files.
 
 ```
 Ready now, any order: #12 docs: fix typos, #15 test: cover ranges
@@ -119,4 +81,4 @@ Needs a fix:
 Drafts: #33. Plan checked fresh at 14:02 UTC.
 ```
 
-When the user wants a list to send a maintainer, use the format in `references/maintainer-list.md`.
+For a list to send a maintainer, use the format in `references/maintainer-list.md`.

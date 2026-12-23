@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Prints the commands that move a stacked PR onto the default branch after its parent squash-merged. Prints
+// Prints the commands that move a stacked PR onto its parent's base after the parent squash-merged. Prints
 // only: the force-push rewrites a pushed branch, so the user approves it before anything runs.
 //
 //   node restack.mjs <child pr>
@@ -8,9 +8,7 @@
 // open), or from the child's base branch when GitHub hasn't retargeted it yet. The squash commit doesn't contain
 // the parent's own commits, so the rebase needs the parent's old tip, which GitHub keeps on the merged PR.
 // Exits 0 when it printed the restack or there's nothing to do, 2 when it couldn't check.
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fail, gh, git, isAncestor, login, readState, repoContext, sh, short } from "./lib.mjs";
+import { fail, gh, git, isAncestor, login, readState, remoteHeads, repoContext, scratchWorktree, sh, short } from "./lib.mjs";
 
 const child = Number(process.argv[2]?.replace(/^#/, ""));
 if (!Number.isInteger(child) || child <= 0) fail("usage: restack.mjs <child pr>");
@@ -31,7 +29,7 @@ if (!parentNumber && now.baseRefName !== defaultBranch) {
 }
 if (!parentNumber) fail(`#${child} has no stack parent in ${state ? `state.json (${state.generatedAt})` : "state.json (none yet)"} or in its base ${now.baseRefName}`);
 
-const parent = gh("pr", "view", String(parentNumber), "--repo", repo, "--json", "number,state,mergedAt,headRefOid");
+const parent = gh("pr", "view", String(parentNumber), "--repo", repo, "--json", "number,state,mergedAt,headRefOid,baseRefName");
 if (parent.state !== "MERGED") {
   console.log(`#${parentNumber} (the parent) is ${parent.state.toLowerCase()}, not merged. Nothing to restack yet.`);
   process.exit(0);
@@ -39,20 +37,25 @@ if (parent.state !== "MERGED") {
 
 const oldTip = parent.headRefOid ?? state?.prs[parentNumber]?.head;
 const branch = now.headRefName;
-const base = `${remote}/${defaultBranch}`;
-sh("git", ["fetch", "--quiet", remote, `+refs/heads/${defaultBranch}:refs/remotes/${base}`, `+refs/pull/${child}/head:refs/pr/${child}`, `+refs/pull/${parentNumber}/head:refs/pr/${parentNumber}`]);
+// A parent low in a taller stack merged into the PR below it. Once that branch is gone too, only the default is left
+const target = remoteHeads(remote).has(parent.baseRefName) ? parent.baseRefName : defaultBranch;
+const base = `${remote}/${target}`;
+sh("git", ["fetch", "--quiet", remote, `+refs/heads/${target}:refs/remotes/${base}`, `+refs/pull/${child}/head:refs/pr/${child}`, `+refs/pull/${parentNumber}/head:refs/pr/${parentNumber}`]);
 const head = `refs/pr/${child}`;
 
 if (isAncestor(oldTip, base)) {
   console.log(`#${parentNumber} merged with its commits kept (a merge commit), so #${child} needs no rebase.`);
-  if (now.baseRefName !== defaultBranch) console.log(`Retarget it, with the user's OK: gh pr edit ${child} --repo ${repo} --base ${defaultBranch}`);
+  if (now.baseRefName !== target) console.log(`Retarget it, with the user's OK: gh pr edit ${child} --repo ${repo} --base ${target}`);
   process.exit(0);
 }
 
 // The rebase drops merge commits (the parent merged up into the child), so list only what it replays
-const ownCommits = git("log", "--oneline", "--no-merges", `${oldTip}..${head}`);
+const ownCommits = git("log", "--oneline", "--no-merges", `${oldTip}..${head}`, `^${base}`);
+// A child that merged the base itself carries base commits a rebase would replay, so pick its own instead
+const mergedBase = git("rev-list", "--count", "--no-merges", `${oldTip}..${head}`) !== git("rev-list", "--count", "--no-merges", `${oldTip}..${head}`, `^${base}`);
+const picks = git("rev-list", "--reverse", "--topo-order", "--no-merges", `${oldTip}..${head}`, `^${base}`).split("\n").map(short).join(" ");
 const verify = settings.verify ?? "<the project's verify command>";
-const temp = join(tmpdir(), `restack-${repo.replace("/", "-")}-${child}`);
+const temp = scratchWorktree(`restack-${repo.replace("/", "-")}-${child}`);
 const mine = now.author.login === login() && !now.isCrossRepository;
 
 console.log(`#${child} (${branch}) sits on #${parentNumber}, which merged ${parent.mergedAt.slice(0, 10)}. Old parent tip: ${short(oldTip)}.`);
@@ -64,12 +67,13 @@ if (!mine) {
 console.log("Ask the user before running these: the push rewrites a pushed branch.\n");
 console.log(
   [
-    `git worktree add --detach ${temp} ${now.headRefOid}`,
-    `git -C ${temp} rebase --onto ${base} ${oldTip}`,
+    ...(mergedBase
+      ? [`git worktree add --detach ${temp} ${base}`, `git -C ${temp} cherry-pick ${picks}`]
+      : [`git worktree add --detach ${temp} ${now.headRefOid}`, `git -C ${temp} rebase --onto ${base} ${oldTip}`]),
     `git -C ${temp} log --oneline ${base}..HEAD   # should list only the commits above`,
     `(cd ${temp} && ${verify})`,
     `git -C ${temp} push --force-with-lease=refs/heads/${branch}:${now.headRefOid} ${remote} HEAD:refs/heads/${branch}`,
-    ...(now.baseRefName === defaultBranch ? [] : [`gh pr edit ${child} --repo ${repo} --base ${defaultBranch}`]),
+    ...(now.baseRefName === target ? [] : [`gh pr edit ${child} --repo ${repo} --base ${target}`]),
     `git worktree remove --force ${temp}`,
   ].join("\n"),
 );
