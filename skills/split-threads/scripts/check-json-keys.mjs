@@ -11,8 +11,11 @@
 // --base takes the base locale's file (its sibling .json files are the other locales) or its folder
 // (sibling folders are the other locales, compared file by file: locales/fr/app.json with locales/en/app.json).
 // --resolve rewrites files in place with both sides' keys, merging objects both sides added to. A key set to
-// two values keeps both lines and is reported as set twice. When it can't do that without moving or losing a
-// key, it leaves the file and its markers alone. Read `git diff` before you stage the result.
+// two values keeps both lines and is reported as set twice. A key one side removed goes if the other side left
+// it as it was in the merge base, which it reads from git's index. When the other side changed that key, or it
+// can't resolve the file without moving or losing one, it leaves the file and its markers alone. Read
+// `git diff` before you stage the result.
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize, relative } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
@@ -95,14 +98,20 @@ function checkFile(file) {
   if (/^<<<<<<< /m.test(text)) {
     const markerLine = lineOf(text, text.search(/^<<<<<<< /m));
     if (!options.resolve) return report(file, markerLine, "conflict markers; rerun with --resolve to keep both sides");
-    const resolved = resolveConflicts(text);
+    const mergeBase = readMergeBase(file);
+    const { resolved, removed = [], contested = [] } = resolveConflicts(text, mergeBase ?? {});
+    for (const key of contested) report(file, markerLine, `one side removed "${key}" and the other changed it; resolve it by hand (file left as it was)`);
+    if (contested.length > 0) return;
     if (resolved === undefined) {
       return report(file, markerLine, "can't keep both sides here without moving or losing a key; resolve it by hand (file left as it was)");
     }
     const conflicts = text.match(/^<<<<<<< /gm).length;
-    text = resolved;
+    const [lineEnding] = text.match(/\r?\n/);
+    text = resolved.replaceAll("\n", lineEnding);
     writeFileSync(file, text);
-    console.log(`${relative(".", file)}  kept both sides of ${conflicts} conflict(s)`);
+    const dropped = removed.map(({ path }) => `"${path}"`).join(", ");
+    console.log(`${relative(".", file)}  kept both sides of ${conflicts} conflict(s)${dropped && `, leaving out what one side removed: ${dropped}`}`);
+    if (!mergeBase) report(file, 0, "git has no readable merge base for it, so a key one side removed may be back; check git diff");
   }
   try {
     JSON.parse(text);
@@ -117,21 +126,37 @@ function lineOf(text, index) {
   return text.slice(0, index).split("\n").length;
 }
 
+// The file as it was before both sides changed it: {} when both added it, undefined when git can't tell
+function readMergeBase(file) {
+  const git = (...args) => spawnSync("git", args, { cwd: dirname(file), encoding: "utf8", maxBuffer: 256 << 20 }).stdout;
+  const stages = git("--literal-pathspecs", "ls-files", "--unmerged", "--", basename(file));
+  if (!stages) return undefined;
+  if (!/^\d+ \w+ 1\t/m.test(stages)) return {};
+  const base = tryParse(git("show", `:1:./${basename(file)}`));
+  return isObject(base) ? base : undefined;
+}
+
 // Merging lines keeps the file's formatting but can move a key into the wrong object and still parse, so
 // its result counts only when it holds the same data as merging the two sides' parsed objects.
-function resolveConflicts(text) {
+function resolveConflicts(text, base) {
   const { ours, theirs, both } = splitSides(text.split(/\r?\n/));
   const oursText = fixCommas(ours).join("\n");
   const mine = tryParse(oursText);
   const other = tryParse(fixCommas(theirs).join("\n"));
-  if (!isObject(mine) || !isObject(other)) return undefined;
-  const { value: merged, clashes } = mergeObjects(mine, other);
-  const byLines = fixCommas(both).join("\n");
-  if (isDeepStrictEqual(tryParse(byLines), merged)) return byLines;
+  if (!isObject(mine) || !isObject(other)) return {};
+  const { value: merged, clashes, removed, contested } = mergeObjects(base, mine, other);
+  if (contested.length > 0) return { contested };
+  const isRemoved = (line) => {
+    const entry = tryParse(`{${line.replace(/,\s*$/, "")}}`);
+    return removed.some(({ key, value }) => isDeepStrictEqual(entry, { [key]: value }));
+  };
+  const kept = both.filter(({ line, conflicted }) => !conflicted || !isRemoved(line)).map(({ line }) => line);
+  const byLines = fixCommas(kept).join("\n");
+  if (isDeepStrictEqual(tryParse(byLines), merged)) return { resolved: byLines, removed };
   // Reprinting is safe only when it wouldn't also reformat the rest of the file
   const indent = /^([ \t]+)"/m.exec(text)?.[1] ?? "  ";
   const reprints = JSON.stringify(mine, null, indent) === oursText.trimEnd();
-  return clashes === 0 && reprints ? `${JSON.stringify(merged, null, indent)}\n` : undefined;
+  return clashes === 0 && reprints ? { resolved: `${JSON.stringify(merged, null, indent)}\n`, removed } : {};
 }
 
 function tryParse(text) {
@@ -146,21 +171,33 @@ function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// A key set to two different values takes theirs, as JSON.parse does with the repeated line, and counts as a clash
-function mergeObjects(ours, theirs) {
-  const value = { ...ours };
+// A key set to two different values takes theirs, as JSON.parse does with the repeated line, and counts as a clash.
+// A key only one side has was added there if the base lacks it, and removed by the other side if the base has it.
+function mergeObjects(base, ours, theirs, parents = []) {
+  const value = {};
+  const removed = [];
+  const contested = [];
   let clashes = 0;
-  for (const [key, theirValue] of Object.entries(theirs)) {
-    if (isObject(ours[key]) && isObject(theirValue)) {
-      const nested = mergeObjects(ours[key], theirValue);
+  for (const key of new Set([...Object.keys(ours), ...Object.keys(theirs)])) {
+    const path = [...parents, key];
+    const inOurs = Object.hasOwn(ours, key);
+    if (inOurs !== Object.hasOwn(theirs, key)) {
+      const only = inOurs ? ours[key] : theirs[key];
+      if (!Object.hasOwn(base, key)) value[key] = only;
+      else if (isDeepStrictEqual(only, base[key])) removed.push({ key, value: only, path: path.join(".") });
+      else contested.push(path.join("."));
+    } else if (isObject(ours[key]) && isObject(theirs[key])) {
+      const nested = mergeObjects(isObject(base[key]) ? base[key] : {}, ours[key], theirs[key], path);
       value[key] = nested.value;
       clashes += nested.clashes;
-      continue;
+      removed.push(...nested.removed);
+      contested.push(...nested.contested);
+    } else {
+      if (!isDeepStrictEqual(ours[key], theirs[key])) clashes++;
+      value[key] = theirs[key];
     }
-    if (Object.hasOwn(ours, key) && !isDeepStrictEqual(ours[key], theirValue)) clashes++;
-    value[key] = theirValue;
   }
-  return { value, clashes };
+  return { value, clashes, removed, contested };
 }
 
 // A line both sides added (the comma on what used to be the last key, say) is kept once in `both`.
@@ -180,7 +217,7 @@ function splitSides(lines) {
       if (section !== "theirs") sides.ours.push(line);
       if (section !== "ours") sides.theirs.push(line);
       if (section === "ours") added.add(bare);
-      if (section !== "theirs" || !added.has(bare)) sides.both.push(line);
+      if (section !== "theirs" || !added.has(bare)) sides.both.push({ line, conflicted: section !== null });
     }
   }
   return sides;

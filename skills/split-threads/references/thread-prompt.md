@@ -5,7 +5,7 @@ Fill every `<…>` and delete the lines that don't apply.
 ```
 You're one of <N> parallel threads for <feature>. Your branch is <type/feature-slice>, based on <type/feature> at <hash>.
 
-First: <`git switch -c <type/feature-slice>`, if the host didn't create your branch>. Check you're on the base: `git merge-base --is-ancestor <hash> HEAD` must succeed; if it doesn't, stop and report. <If the worktree has no dependencies yet: `<install or setup command>`.>
+First: <`git switch -c <type/feature-slice> <type/feature>`, if the host didn't create your branch>. Check you're on the base: `git merge-base --is-ancestor <hash> HEAD` must succeed; if it doesn't, stop and report. <If the worktree has no dependencies yet: `<install or setup command>`.>
 
 Goal: <the user-visible result, e.g. "the settings page lists active sessions, each with a Revoke button">.
 
