@@ -11,7 +11,7 @@
 //               branch, and files go to .agents/pr-visuals/<branch, with / as ->/
 //   --base, --head  a ref or a directory, instead of those defaults
 //   --only      capture just this shot (repeatable)
-//   --no-build  skip the build on both sides
+//   --no-build  skip the build, except in a worktree this script made that was last built at another commit
 //   --no-marks  don't outline what changed. By default a pair gets outlines, dashed on Before and solid on
 //               After, unless the changes cover over 30% of it or need more than 8 boxes
 //   --reframe   redraw the frames from the saved captures; no checkouts, build, server or capture
@@ -45,6 +45,7 @@ const SCALE = 2;
 const ROW_MAX_WIDTH = 1900;
 const MAX_SCREENSHOT = 16_000;
 const READY_TIMEOUT_MS = 120_000;
+const IMAGE_TIMEOUT_MS = 30_000;
 const THEMES = {
   blurple: "radial-gradient(120% 140% at 0% 0%,#5865f2 0%,#8b5cf6 40%,#ec4899 75%,#f59e0b 120%)",
   ocean: "radial-gradient(120% 140% at 100% 0%,#0ea5e9 0%,#6366f1 45%,#a855f7 100%)",
@@ -118,10 +119,12 @@ const short = (commit) => (commit ? commit.slice(0, 8) : "no commit");
 const dirty = (dir) => Boolean(tryGit(dir, "status", "--porcelain", "--untracked-files=no"));
 
 const repo = tryGit(process.cwd(), "rev-parse", "--show-toplevel");
-const settingsPath = repo && join(repo, ".agents", "pr-visuals.json");
-const settings = settingsPath && existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, "utf8")) : {};
+const commonDir = repo && git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
+// An uncommitted settings file lives only in the main checkout, so a linked worktree falls back to it
+const settingsPath = repo && [repo, dirname(commonDir)].map((dir) => join(dir, ".agents", "pr-visuals.json")).find((path) => existsSync(path));
+const settings = settingsPath ? JSON.parse(readFileSync(settingsPath, "utf8")) : {};
 
-const pr = opts.pr && (gh(["pr", "view", opts.pr, "--json", "number,headRefName,headRefOid,baseRefName"]) ?? stop(`gh couldn't read PR ${opts.pr}`));
+const pr = opts.pr && (gh(["pr", "view", opts.pr, "--json", "number,url,headRefName,headRefOid,baseRefName"]) ?? stop(`gh couldn't read PR ${opts.pr}`));
 const branch = repo && tryGit(repo, "symbolic-ref", "--quiet", "--short", "HEAD");
 const folderName = pr ? String(pr.number) : (branch ?? "detached").replaceAll("/", "-");
 if (!opts.out && !repo) stop("run it from a git checkout, or pass --out");
@@ -214,10 +217,7 @@ async function captureAll() {
   for (const side of [base, head].filter(Boolean)) {
     const tone = side.name === "base" ? "before" : "after";
     const sideShots = shots.filter((shot) => tone === "after" || shot.only !== "after");
-    if (settings.build && !opts["no-build"]) {
-      console.error(`pr-shots: building ${side.name} (${side.dir})`);
-      if (run(settings.build, side.dir, join(out, "raw", `build-${side.name}.log`)).status !== 0) stop(`${side.name} build failed, see ${join(out, "raw", `build-${side.name}.log`)}`);
-    }
+    if (settings.build) build(side);
     const server = settings.serve ? await serve(side) : undefined;
     try {
       for (const shot of sideShots) {
@@ -238,7 +238,7 @@ function resolveHead() {
   if (opts.head) return { name: "head", managed: true, commit: git(repo, "rev-parse", "--verify", `${opts.head}^{commit}`), label: opts.head };
   if (!pr) return { name: "head", dir: repo, commit: tryGit(repo, "rev-parse", "HEAD"), label: branch ?? "this checkout" };
 
-  if (!tryGit(repo, "cat-file", "-e", `${pr.headRefOid}^{commit}`)) git(repo, "fetch", "--quiet", "origin", `pull/${pr.number}/head`);
+  if (tryGit(repo, "cat-file", "-e", `${pr.headRefOid}^{commit}`) === undefined) git(repo, "fetch", "--quiet", prRemote(), `pull/${pr.number}/head`);
   const worktrees = git(repo, "worktree", "list", "--porcelain").split("\n\n");
   const entry = worktrees.find((block) => block.split("\n").includes(`branch refs/heads/${pr.headRefName}`));
   const dir = entry?.match(/^worktree (.+)$/m)?.[1];
@@ -254,28 +254,41 @@ function resolveBase(head) {
   if (opts.base && isDir(opts.base)) return { name: "base", dir: resolve(opts.base), commit: tryGit(opts.base, "rev-parse", "HEAD"), label: basename(resolve(opts.base)) };
   if (opts.base) return { name: "base", managed: true, commit: git(repo, "rev-parse", "--verify", `${opts.base}^{commit}`), label: opts.base };
   if (!repo || !head.commit) stop("pass --base: the head isn't a git checkout");
-  const target = pr ? `origin/${pr.baseRefName}` : defaultBranch();
-  // An explicit refspec, since a single-branch clone's default one wouldn't create origin/<base>
-  const refspec = `+refs/heads/${pr?.baseRefName}:refs/remotes/origin/${pr?.baseRefName}`;
-  if (pr) spawnSync("git", ["-C", repo, "fetch", "--quiet", "origin", refspec], { stdio: "ignore", timeout: 60_000 });
-  const commit = git(repo, "merge-base", target, head.commit);
+  const targets = pr ? [`${prRemote()}/${pr.baseRefName}`] : defaultBranches();
+  // An explicit refspec, since a single-branch clone's default one wouldn't create <remote>/<base>
+  const refspec = `+refs/heads/${pr?.baseRefName}:refs/remotes/${targets[0]}`;
+  if (pr) spawnSync("git", ["-C", repo, "fetch", "--quiet", prRemote(), refspec], { stdio: "ignore", timeout: 60_000 });
+  // Given both mains, git picks the later merge-base, so a fork whose main is behind or ahead doesn't add others' commits
+  const commit = git(repo, "merge-base", head.commit, ...targets);
+  const target = targets.find((ref) => tryGit(repo, "merge-base", "--is-ancestor", commit, ref) !== undefined);
   if (commit === head.commit && !(head.dir && dirty(head.dir))) stop(`the head is ${target}'s merge-base itself, so there's nothing to compare; pass --base`);
-  return { name: "base", managed: true, commit, label: target.replace(/^origin\//, "") };
+  return { name: "base", managed: true, commit, label: pr ? pr.baseRefName : target.replace(/^(upstream|origin)\//, "") };
 }
 
-function defaultBranch() {
-  const remoteHead = tryGit(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
-  if (remoteHead) return remoteHead;
-  for (const ref of ["origin/main", "origin/master", "main", "master"]) {
-    if (tryGit(repo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`)) return ref;
-  }
-  stop("couldn't find the default branch; pass --base");
+/** The remote whose URL is the PR's repo, which isn't origin in a clone of a fork */
+function prRemote() {
+  const slug = new URL(pr.url).pathname.split("/").slice(1, 3).join("/").toLowerCase();
+  const names = git(repo, "remote").split("\n");
+  const pointsAtRepo = (name) => git(repo, "remote", "get-url", name).toLowerCase().replace(/(\.git)?\/?$/, "").replaceAll(":", "/").endsWith(`/${slug}`);
+  return names.find(pointsAtRepo) ?? (names.includes("upstream") ? "upstream" : "origin");
+}
+
+/** Each remote's default branch, or the local one when no remote has any */
+function defaultBranches() {
+  const firstExisting = (refs) => refs.find((ref) => ref && tryGit(repo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`));
+  const remotes = ["upstream", "origin"].filter((name) => tryGit(repo, "remote", "get-url", name));
+  const found = remotes.map((remote) => {
+    // git remote add sets no HEAD for upstream, so it takes the branch name origin's points at
+    const heads = [remote, "origin"].map((name) => tryGit(repo, "symbolic-ref", "--quiet", "--short", `refs/remotes/${name}/HEAD`)?.replace(/^[^/]+/, remote));
+    return firstExisting([...heads, `${remote}/main`, `${remote}/master`]);
+  });
+  const refs = found.some(Boolean) ? found.filter(Boolean) : [firstExisting(["main", "master"])];
+  return refs[0] ? refs : stop("couldn't find the default branch; pass --base");
 }
 
 function cacheDir() {
-  const common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
-  const id = createHash("sha1").update(common).digest("hex").slice(0, 8);
-  return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pr-visuals", `${basename(dirname(common))}-${id}`);
+  const id = createHash("sha1").update(commonDir).digest("hex").slice(0, 8);
+  return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pr-visuals", `${basename(dirname(commonDir))}-${id}`);
 }
 
 function lock() {
@@ -312,8 +325,8 @@ function prepareWorktree(name, commit) {
   const marker = join(cacheDir(), `${name}.setup`);
   if (!existsSync(dir)) {
     console.error(`pr-shots: creating the ${name} worktree at ${dir}`);
-    // Left over from a worktree someone removed, it would skip setup in the new one
-    rmSync(marker, { force: true });
+    // Left over from a worktree someone removed, they would skip setup and the build in the new one
+    for (const stale of [marker, buildMarker(name)]) rmSync(stale, { force: true });
     // --force: git refuses a path it still has registered after someone deleted the folder by hand
     git(repo, "worktree", "add", "--force", "--quiet", "--detach", dir, commit);
   } else {
@@ -328,6 +341,24 @@ function prepareWorktree(name, commit) {
   }
   writeFileSync(marker, commit);
   return dir;
+}
+
+/** Holds the commit a side's managed worktree was last built at */
+function buildMarker(name) {
+  return join(cacheDir(), `${name}.build`);
+}
+
+/** Every branch shares one worktree per side, so --no-build skips it only when its build is this commit's */
+function build({ name, dir, managed, commit }) {
+  const marker = managed && buildMarker(name);
+  const built = marker && existsSync(marker) ? readFileSync(marker, "utf8") : undefined;
+  if (opts["no-build"] && (!managed || built === commit)) return;
+  const reason = built ? `was last built at ${short(built)}` : "has no finished build on record";
+  console.error(`pr-shots: building ${name}${opts["no-build"] ? ` despite --no-build: its worktree ${reason}` : ""} (${dir})`);
+  if (marker) rmSync(marker, { force: true });
+  const log = join(out, "raw", `build-${name}.log`);
+  if (run(settings.build, dir, log).status !== 0) stop(`${name} build failed, see ${log}`);
+  if (marker) writeFileSync(marker, commit);
 }
 
 function sideEnv(extra = {}) {
@@ -454,10 +485,16 @@ function naming(what, step) {
 }
 
 async function settle(page, wait = 300) {
-  await page.evaluate(async () => {
+  await page.evaluate(async (timeout) => {
     await document.fonts.ready;
-    await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
-  });
+    const images = [...document.images];
+    // decode() never settles on a lazy image that hasn't started loading
+    for (const image of images) image.loading = "eager";
+    const late = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error(`${images.find((image) => !image.complete)?.src} didn't load in ${timeout / 1000} s`)), timeout);
+    });
+    await Promise.race([Promise.all(images.map((image) => image.decode().catch(() => {}))), late]);
+  }, IMAGE_TIMEOUT_MS);
   await page.waitForTimeout(wait);
 }
 

@@ -5,7 +5,7 @@
 Once per project. Start from `pr-visuals.json` in this folder.
 
 - `setup` runs in a worktree the script creates, and again when that worktree moves to another commit.
-- `build` runs on both sides unless `--no-build`.
+- `build` runs on both sides unless `--no-build`, which still builds a worktree the script created if it was last built at another commit.
 - `serve` starts the app on `$PORT`, and `ready` is the path that answers once it's up. Without `serve`, each shot's `path` is a file in the checkout, opened directly: a static build (`dist/index.html`) or plain HTML.
 - `env` reaches setup, build and the server, along with `TZ`, `PR_VISUALS_SEED` and `PR_VISUALS_NOW`, which a seed script can read.
 - Capture defaults: `viewport`, `colorScheme`, `locale`, `timezone`, `now`, `seed`.
