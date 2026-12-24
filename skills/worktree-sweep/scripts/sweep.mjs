@@ -6,7 +6,7 @@
 // holding the only copy of a commit.
 //
 //   node sweep.mjs                 one line per group, with its command
-//   node sweep.mjs --all           every item in every group
+//   node sweep.mjs --all           every item in every group, except other tools' refs
 //   node sweep.mjs --list <group>  the names the group's command takes, one per line (-z: NUL-separated, for xargs -0)
 //
 // Run it from any checkout of the repo. Settings in .agents/worktree-sweep.json, all optional:
@@ -42,12 +42,24 @@ const sh = (args, { cwd, input, allowFail = false } = {}) => {
   return result;
 };
 const git = (...args) => sh(args).stdout.trim();
-const gitAsync = async (args, cwd) => (await run("git", cwd ? ["-C", cwd, ...args] : args, { maxBuffer: 256 << 20 })).stdout;
-const isAncestor = (a, b) => sh(["merge-base", "--is-ancestor", a, b], { allowFail: true }).status === 0;
+const gitAsync = async (args, { cwd, input } = {}) => {
+  const running = run("git", cwd ? ["-C", cwd, ...args] : args, { maxBuffer: 256 << 20 });
+  running.child.stdin.end(input);
+  return (await running).stdout;
+};
+const countAsync = async (args, options) => Number(await gitAsync(["rev-list", "--count", ...args], options));
+/** stdout, or undefined when git ran and exited with an error */
+const tryGitAsync = (args) =>
+  gitAsync(args).catch((error) => {
+    if (typeof error.code !== "number") throw error;
+  });
+const isAncestor = async (a, b) => (await tryGitAsync(["merge-base", "--is-ancestor", a, b])) !== undefined;
 const short = (sha) => sha?.slice(0, 9) ?? "";
 const tilde = (path) => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
 // A quoted ~ doesn't expand, so a path that needs quotes stays absolute
 const shellPath = (path) => (/^[\w@%+=:,./-]+$/.test(path) ? tilde(path) : `'${path.replaceAll("'", `'\\''`)}'`);
+
+const PARALLEL_GIT = 8;
 
 async function mapLimit(items, limit, fn) {
   let next = 0;
@@ -113,7 +125,7 @@ const remote = ghRemote ?? (remotes.includes("origin") ? "origin" : remotes[0]);
 const originHead = remote && sh(["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`], { allowFail: true }).stdout.trim().replace(`${remote}/`, "");
 const defaultBranch =
   (ghRemote && view.defaultBranchRef?.name) || originHead || ["main", "master"].find((name) => sh(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`], { allowFail: true }).status === 0);
-if (!defaultBranch) fail("can't tell the default branch: set origin's HEAD with `git remote set-head origin --auto`");
+if (!defaultBranch) fail(`can't tell the default branch: ${remote ? `set ${remote}'s HEAD with \`git remote set-head ${remote} --auto\`` : "this repo has no remote and no main or master branch"}`);
 const baseRef = [`refs/remotes/${remote}/${defaultBranch}`, `refs/heads/${defaultBranch}`].find((ref) => sh(["rev-parse", "--verify", "--quiet", ref], { allowFail: true }).status === 0);
 if (!baseRef) fail(`no ${remote}/${defaultBranch} or local ${defaultBranch} to compare with`);
 const base = git("rev-parse", baseRef);
@@ -140,12 +152,12 @@ const present = lines(sh(["cat-file", "--batch-check=%(objectname) %(objecttype)
   .map((line) => line.split(" ")[0]);
 const missingHeads = new Set(liveHeads).size - present.length;
 if (missingHeads > 0) notes.push(`${missingHeads} live remote branches aren't fetched here, so "unpushed" may still be on a remote. git fetch --all, then rerun.`);
-if (liveBase && liveBase !== base && !isAncestor(liveBase, base)) notes.push(`${baseRef.replace("refs/remotes/", "")} is behind the remote, so recent merges don't show yet. git fetch ${remote}, then rerun.`);
+if (liveBase && liveBase !== base && !(await isAncestor(liveBase, base))) notes.push(`${baseRef.replace("refs/remotes/", "")} is behind the remote, so recent merges don't show yet. git fetch ${remote}, then rerun.`);
 
 const unpushedCache = new Map();
 const unpushed = (sha) => {
   if (!unpushedCache.has(sha))
-    unpushedCache.set(sha, Number(sh(["rev-list", "--count", "--stdin"], { input: [sha, ...present.map((head) => `^${head}`), ""].join("\n") }).stdout.trim()));
+    unpushedCache.set(sha, countAsync(["--stdin"], { input: [sha, ...present.map((head) => `^${head}`), ""].join("\n") }));
   return unpushedCache.get(sha);
 };
 const hasGh = gh.status === 0;
@@ -163,6 +175,7 @@ let prIndex;
 function prsByHead() {
   if (!prIndex) {
     const listed = spawnSync("gh", ["pr", "list", "--state", "all", "--limit", "1000", "--json", "number,state,headRefName,headRefOid,baseRefName"], { encoding: "utf8", maxBuffer: 64 << 20 });
+    if (listed.status !== 0) notes.push("gh couldn't list the PRs, so a squash-merged branch may show as unmerged. Rerun once `gh pr list` works.");
     prIndex = new Map();
     for (const pr of JSON.parse(listed.stdout || "[]")) prIndex.set(pr.headRefName, [...(prIndex.get(pr.headRefName) ?? []), pr]);
   }
@@ -170,22 +183,23 @@ function prsByHead() {
 }
 
 /** Why the work at sha is already in the default branch, or "" when it isn't */
-function findMerged(sha, branch) {
-  const ahead = Number(git("rev-list", "--count", `${base}..${sha}`));
+async function findMerged(sha, branch) {
+  const ahead = await countAsync([`${base}..${sha}`]);
   if (ahead === 0) return { ahead, reason: `no commits beyond ${defaultBranch}` };
   // git cherry skips merge commits, so it can't vouch for a branch whose merge carries its own changes
-  const hasMerges = Number(git("rev-list", "--count", "--merges", `${base}..${sha}`)) > 0;
-  if (!hasMerges && lines(git("cherry", base, sha)).every((line) => line.startsWith("-"))) return { ahead, reason: "every patch is upstream (git cherry)" };
-  const merge = sh(["merge-tree", "--write-tree", base, sha], { allowFail: true });
-  if (merge.status === 0 && merge.stdout.split("\n")[0] === baseTree) return { ahead, reason: `merging it into ${defaultBranch} changes nothing` };
+  const hasMerges = (await countAsync(["--merges", `${base}..${sha}`])) > 0;
+  if (!hasMerges && lines(await gitAsync(["cherry", base, sha])).every((line) => line.startsWith("-"))) return { ahead, reason: "every patch is upstream (git cherry)" };
+  const merge = await tryGitAsync(["merge-tree", "--write-tree", base, sha]);
+  if (merge?.split("\n")[0] === baseTree) return { ahead, reason: `merging it into ${defaultBranch} changes nothing` };
   if (!branch || !hasGh) return { ahead, reason: "" };
   const prs = prsByHead().get(branch) ?? [];
   // A stacked PR merged into its parent branch hasn't reached the default branch yet
   for (const pr of prs.filter((pr) => pr.state === "MERGED" && pr.baseRefName === defaultBranch)) {
-    // The PR's final head may not be fetched; fetching it by its PR ref writes only FETCH_HEAD
-    if (sh(["cat-file", "-e", `${pr.headRefOid}^{commit}`], { allowFail: true }).status !== 0)
+    // The PR's final head may not be fetched; fetching it by its PR ref writes only FETCH_HEAD.
+    // Synchronous, so two fetches never compete for the repo's locks
+    if ((await tryGitAsync(["cat-file", "-e", `${pr.headRefOid}^{commit}`])) === undefined)
       sh(["fetch", "--quiet", remote, `refs/pull/${pr.number}/head`], { allowFail: true });
-    if (isAncestor(sha, pr.headRefOid)) return { ahead, reason: `PR #${pr.number} merged` };
+    if (await isAncestor(sha, pr.headRefOid)) return { ahead, reason: `PR #${pr.number} merged` };
     return { ahead, reason: "", pr: `PR #${pr.number} merged, but the branch has commits after it` };
   }
   const [latest] = prs;
@@ -202,23 +216,23 @@ const repoArg = shellPath(main.path);
 const cutoff = Date.now() - RECENT_DAYS * 86_400_000;
 const linked = worktrees.slice(1).filter((w) => !w.bare && resolve(w.path) !== here);
 if (!opts.list || opts.list.startsWith("worktrees/")) {
-  await mapLimit(linked.filter((w) => !w.missing), 8, async (w) => {
+  await mapLimit(linked.filter((w) => !w.missing), PARALLEL_GIT, async (w) => {
     try {
       // Without --no-optional-locks, status may rewrite the index, whose mtime is the "touched" signal
-      const status = lines(await gitAsync(["--no-optional-locks", "status", "--porcelain", "--ignored"], w.path));
+      const status = lines(await gitAsync(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignored"], { cwd: w.path }));
       w.changes = status.filter((line) => !line.startsWith("!! ")).length;
       w.ignored = status.filter((line) => line.startsWith("!! ")).map((line) => line.slice(3)).filter((path) => !isBuildOutput(path));
-      w.recent = statSync(join((await gitAsync(["rev-parse", "--absolute-git-dir"], w.path)).trim(), "index")).mtimeMs > cutoff;
+      w.recent = statSync(join((await gitAsync(["rev-parse", "--absolute-git-dir"], { cwd: w.path })).trim(), "index")).mtimeMs > cutoff;
     } catch (error) {
       w.error = error.message.split("\n")[0];
     }
   });
-  for (const w of linked.filter((w) => !w.missing && !w.error)) {
-    Object.assign(w, mergedReason(w.head, w.branch));
-    w.unpushed = unpushed(w.head);
+  await mapLimit(linked.filter((w) => !w.missing && !w.error), PARALLEL_GIT, async (w) => {
+    Object.assign(w, await mergedReason(w.head, w.branch));
+    w.unpushed = await unpushed(w.head);
     // Commits only this checkout's HEAD holds: no branch, tag or remote has them
-    w.orphaned = !w.branch && Number(git("rev-list", "--count", w.head, "--not", "--branches", "--tags", "--remotes")) > 0 && w.unpushed > 0;
-  }
+    w.orphaned = !w.branch && (await countAsync([w.head, "--not", "--branches", "--tags", "--remotes"])) > 0 && w.unpushed > 0;
+  });
 
   const files = (w) =>
     w.error ? `unreadable: ${w.error}` : [`${w.changes} changed`, w.ignored.length ? `${w.ignored.length} ignored (${w.ignored.slice(0, 2).join(", ")})` : ""].filter(Boolean).join(", ");
@@ -263,9 +277,14 @@ if (!opts.list || opts.list.startsWith("branches/")) {
   const branches = lines(git("for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads"))
     .map((line) => line.split(" "))
     .filter(([, name]) => name !== defaultBranch);
+  // Fills both caches, so the loop below keeps the branches in order
+  await mapLimit(branches, PARALLEL_GIT, async ([sha, name]) => {
+    await mergedReason(sha, name);
+    await unpushed(sha);
+  });
   for (const [sha, name] of branches) {
-    const { reason, pr } = mergedReason(sha, name);
-    const count = unpushed(sha);
+    const { reason, pr } = await mergedReason(sha, name);
+    const count = await unpushed(sha);
     const tree = checkedOut.get(name);
     const kept = keep.some((re) => re.test(name));
     const id = reason ? "branches/merged" : count === 0 ? "branches/pushed" : "branches/unpushed";
@@ -291,11 +310,15 @@ if (!opts.list || opts.list.startsWith("refs/")) {
   const TEMP = /^refs\/(pr|backup|fold-backup|original)(\/|$)/;
   const isTemp = (ref) => TEMP.test(ref) || tempRefs.some((prefix) => ref.startsWith(prefix));
   const refGroups = new Map();
-  for (const [sha, ref] of lines(git("for-each-ref", "--format=%(objectname) %(refname)")).map((line) => line.split(" "))) {
-    if (LIVE.test(ref)) continue;
+  // rev-list prints commits, so a ref to an annotated tag has to be matched by the commit it points to
+  const target = "%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)";
+  const others = lines(git("for-each-ref", `--format=${target} %(refname)`)).map((line) => line.split(" ")).filter(([, ref]) => !LIVE.test(ref));
+  const input = others.map(([sha]) => `${sha}\n`).join("");
+  const onlyCopies = new Set(others.length > 0 ? lines(sh(["rev-list", "--stdin", "--not", "--branches", "--remotes", "--tags"], { input }).stdout) : []);
+  for (const [sha, ref] of others) {
     const parts = ref.split("/");
     const id = parts.slice(0, parts.length > 3 ? 3 : 2).join("/");
-    const only = Number(git("rev-list", "--count", sha, "--not", "--branches", "--remotes", "--tags")) > 0;
+    const only = onlyCopies.has(sha);
     if (!refGroups.has(id)) refGroups.set(id, []);
     refGroups.get(id).push({ name: ref, row: [ref, short(sha), only ? "only copy" : "kept elsewhere too"], takes: isTemp(ref) && !only, temp: isTemp(ref), only });
   }
@@ -335,7 +358,8 @@ for (const group of groups) {
   if (hasCommand) takeable += takes;
   const held = group.items.length - takes;
   console.log(`\n${group.id} (${group.title}): ${group.items.length}${hasCommand && held ? `, ${held} held back` : ""}`);
-  if (opts.all) {
+  // Nothing to act on in other tools' refs, and there can be thousands
+  if (opts.all && group.kind !== "Other refs") {
     const rows = [group.header, ...group.items.map((item) => item.row)];
     const widths = group.header.map((_, i) => Math.max(...rows.map((row) => String(row[i] ?? "").length)));
     for (const row of rows) console.log(`  ${row.map((cell, i) => String(cell ?? "").padEnd(widths[i])).join("  ").trimEnd()}`);
