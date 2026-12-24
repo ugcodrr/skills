@@ -109,9 +109,13 @@ function addSighting(id, note) {
   const today = new Date().toLocaleDateString("en-CA");
   const reopened = entry.status === "fixed";
   const fields = { seen: Number(entry.seen ?? 1) + 1, last_seen: today, ...(reopened ? { status: "open" } : {}) };
-  let updated = text;
-  for (const [key, value] of Object.entries(fields)) updated = updated.replace(new RegExp(`^${key}:.*$`, "m"), `${key}: ${value}`);
-  const lines = updated.trimEnd().split("\n");
+  const [oldFrontMatter] = text.match(/^---\r?\n[\s\S]*?(?=\r?\n---)/);
+  let frontMatter = oldFrontMatter;
+  for (const [key, value] of Object.entries(fields)) {
+    const line = new RegExp(`^${key}:.*$`, "m");
+    frontMatter = line.test(frontMatter) ? frontMatter.replace(line, `${key}: ${value}`) : `${frontMatter}\n${key}: ${value}`;
+  }
+  const lines = `${frontMatter}${text.slice(oldFrontMatter.length)}`.trimEnd().split("\n");
   let end = lines.findIndex((line) => line.startsWith("**Sightings:**")) + 1;
   while (lines[end]?.startsWith("- ")) end++;
   writeFileSync(path, `${lines.toSpliced(end, 0, `- ${today}, ${note}`).join("\n")}\n`);
