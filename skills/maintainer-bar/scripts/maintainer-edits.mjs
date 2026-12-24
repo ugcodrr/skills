@@ -7,9 +7,10 @@
 //
 // --since defaults to 90 days ago. --author narrows it to one author's PRs (@me for yours); by default it
 // covers everyone's but the maintainer's own. GitHub search stops at 1,000 PRs, so narrow --since on a busy
-// repo. Each file's patch is cut at 80 changed lines.
+// repo. Each file's patch is cut at 80 changed lines, and a commit that's on several PRs (a stack) prints its
+// patch under the first one only.
 import { parseArgs } from "node:util";
-import { fail, gh, repoName, sh } from "./repo.mjs";
+import { fail, ghAll, repoName, sh } from "./repo.mjs";
 
 const { values: opts } = parseArgs({
   options: {
@@ -44,20 +45,30 @@ const prs = sh("gh", ["api", "graphql", "--paginate", "-F", `q=${search}`, "-f",
   .sort((a, b) => a.number - b.number);
 
 const lower = opts.maintainer.toLowerCase();
-let edited = 0;
+const edited = prs
+  .map((pr) => ({
+    pr,
+    // Merges of the base into the branch carry other PRs' changes, not the maintainer's edits
+    theirs: pr.commits.nodes
+      .map((node) => node.commit)
+      .filter((commit) => commit.parents.totalCount === 1 && commit.authors.nodes[0]?.user?.login?.toLowerCase() === lower),
+  }))
+  .filter(({ theirs }) => theirs.length > 0);
 
-for (const pr of prs) {
-  // Merges of the base into the branch carry other PRs' changes, not the maintainer's edits
-  const theirs = pr.commits.nodes
-    .map((node) => node.commit)
-    .filter((commit) => commit.parents.totalCount === 1 && commit.authors.nodes[0]?.user?.login?.toLowerCase() === lower);
-  if (theirs.length === 0) continue;
-  edited++;
+const oids = [...new Set(edited.flatMap(({ theirs }) => theirs.map((commit) => commit.oid)))];
+const outputs = await ghAll(oids.map((oid) => ["api", `repos/${repo}/commits/${oid}`]));
+const files = new Map(oids.map((oid, i) => [oid, JSON.parse(outputs[i]).files ?? []]));
+const printedUnder = new Map();
+
+for (const { pr, theirs } of edited) {
   console.log(`## #${pr.number} ${pr.title} (by ${pr.author?.login ?? "a deleted user"})`);
 
   for (const commit of theirs) {
-    console.log(`### ${commit.oid.slice(0, 10)} ${commit.messageHeadline}`);
-    for (const file of gh("api", `repos/${repo}/commits/${commit.oid}`).files ?? []) {
+    const first = printedUnder.get(commit.oid);
+    console.log(`### ${commit.oid.slice(0, 10)} ${commit.messageHeadline}${first ? ` (same commit as #${first})` : ""}`);
+    if (first) continue;
+    printedUnder.set(commit.oid, pr.number);
+    for (const file of files.get(commit.oid)) {
       const lines = (file.patch ?? "").split("\n").filter((line) => /^[+-]/.test(line));
       console.log(file.filename);
       for (const line of lines.slice(0, MAX_LINES)) console.log(line);
@@ -67,4 +78,4 @@ for (const pr of prs) {
   console.log();
 }
 
-console.log(`${edited} of ${prs.length} PRs merged since ${opts.since}${opts.author ? ` by ${opts.author}` : ""} have commits by ${opts.maintainer}.`);
+console.log(`${edited.length} of ${prs.length} PRs merged since ${opts.since}${opts.author ? ` by ${opts.author}` : ""} have commits by ${opts.maintainer}.`);

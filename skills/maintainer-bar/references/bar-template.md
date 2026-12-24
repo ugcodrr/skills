@@ -43,8 +43,8 @@ These points decide what goes in the report. They never decide what a reviewer d
    `node <this skill's folder>/scripts/maintainer-edits.mjs --maintainer <login> --since <date>`
 3. Read their inline review comments:
    `gh api --paginate "repos/<owner>/<repo>/pulls/comments?since=<date>&per_page=100" --jq '.[] | select(.user.login == "<login>") | "\(.pull_request_url | split("/") | last) \(.path): \(.body)"'`
-4. Read their review bodies and change requests: `gh pr list --state all --search "reviewed-by:<login> updated:>=<date>" --json number,title,reviews`.
-5. Read why PRs closed without merging: `gh pr list --state closed --search "closed:>=<date> -is:merged" --json number,title`, then the closing comment on each.
+4. Read their review bodies and change requests: `gh pr list --state all --limit 200 --search "reviewed-by:<login> updated:>=<date>" --json number,title,reviews`.
+5. Read why PRs closed without merging: `gh pr list --state closed --limit 200 --search "closed:>=<date> -is:merged" --json number,title`, then the closing comment on each.
 6. Skim their own recent PRs as models of what they like: `gh pr list --author <login> --state merged --limit 20`.
 7. Write each point as a rule followed by its evidence (`#n`, or a short quote). Attribute carefully: their request versus another reviewer's, a suggestion versus an accepted design, an old comment versus one that still stands.
 8. Leave out anything the project's own rules files already say, and anything you saw only once that the maintainer didn't insist on.

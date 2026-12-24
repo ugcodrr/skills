@@ -36,16 +36,16 @@ All scripts are in `<this skill's folder>/scripts/`.
    - `skip`: nothing new
 2. **Plan.** Show each PR, its scope and the batches (up to 4 at a time, newest first; a stacked PR waits for its parent). Ask once for anything that's the user's call, including whether pushes are pre-authorized. In an unattended run, go ahead and hold every push and description edit.
 3. **Review.** `brief.mjs <n>... [--fresh]` writes each reviewer's task to `<state>/briefs/<n>.md`. Give each to a fresh agent in its own worktree: T3 Code's `delegate_task` or Claude Code's Agent, both with `isolation: "worktree"`. With neither, review them yourself in `git worktree add --detach <path> <head sha>`.
-4. **Check the commits**: `git log --oneline <remote>/<branch>..<sha>` and `git diff <remote>/<branch> <sha>`. Each one has to meet the bar and stay inside the limits. Search for callers of anything removed as unused. If a commit oversteps, start a fresh reviewer from the PR's head with the original brief, the findings and your objection. After two rounds on one PR, put it under Needs you.
+4. **Check the commits**: `git log --oneline <head sha>..<sha>` and `git diff <head sha> <sha>`, where `<head sha>` is the one in the brief. Each one has to meet the bar and stay inside the limits. Search for callers of anything removed as unused. If a commit oversteps, start a fresh reviewer from the PR's head with the original brief, the findings and your objection. After two rounds on one PR, put it under Needs you.
 5. **Apply.** Read the draft description against the diff, then dry-run:
 
    ```sh
    node <this skill's folder>/scripts/pr-apply.mjs <n> --sha <sha> --draft <state>/drafts/<n>.md --verdict "<ready as is | cleaned up | needs you>" --note "<the user's calls and open items>"
    ```
 
-   It shows the commits and the description diff. Exit 1 means it refuses: the PR isn't the user's, or the commit doesn't fast-forward the branch. Leave out `--sha` or `--draft` when there's nothing to push or rewrite, and add `--from <worktree>` when this checkout doesn't have the commit. Once the user has OK'd it, rerun with `--apply`.
+   It shows the commits and the description diff. Exit 1 means it refuses: the PR isn't the user's, or the commit doesn't fast-forward the branch. When there's nothing to push, `--sha` is the head sha from the brief, so a commit pushed during the review can't pass as reviewed. Leave out `--draft` when there's nothing to rewrite, and add `--from <worktree>` when this checkout doesn't have the commit. Once the user has OK'd it, rerun with `--apply`.
 
-   A PR that's ready as is still needs its ledger row, or the next triage reviews it again. That run (`--verdict` and `--apply` alone) needs no OK.
+   A PR that's ready as is still needs its ledger row, or the next triage reviews it again. That run (`--sha <head sha>`, `--verdict` and `--apply` alone) needs no OK.
 6. **Stacks.** When another PR is stacked on this one, carry the change up before reviewing it: the `merge-train` skill if it's installed, otherwise merge each branch into the one above, stop at a conflict, and verify the top. Those pushes need an OK too.
 
 Run the project's verify before every push. The reviewer's run counts if it was at the commit you're pushing. Read the PR's checks once afterwards, and don't poll them.

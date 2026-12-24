@@ -1,8 +1,12 @@
 // Shared by the other scripts here, not run directly: running git and gh, which GitHub repo this checkout
 // belongs to, the remote that points at a repo, and where the ledger and drafts live.
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { promisify } from "node:util";
+
+const PARALLEL_READS = 6;
+const run = promisify(execFile);
 
 // Exit 1 means findings, so a bad flag or settings file must not end that way
 process.on("uncaughtException", (error) => fail(error.message));
@@ -22,9 +26,26 @@ export function sh(command, args, { allowFail = false, input } = {}) {
 export const git = (...args) => sh("git", args).stdout.trim();
 export const gh = (...args) => JSON.parse(sh("gh", args).stdout || "null");
 
-// gh api --paginate prints one page after another; --jq '.[]' turns them into one object per line
-export function ghPages(path) {
-  return sh("gh", ["api", "--paginate", path, "--jq", ".[]"]).stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+/** What each gh call printed, in the order given. Like sh, one failure ends the script */
+export async function ghAll(calls) {
+  const outputs = [];
+  const queue = calls.entries();
+  const readNext = async () => {
+    for (const [index, args] of queue) {
+      const { stdout } = await run("gh", args, { maxBuffer: 256 << 20 }).catch((error) =>
+        fail(`gh ${args.slice(0, 3).join(" ")} failed: ${(error.stderr || error.message).trim()}`));
+      outputs[index] = stdout;
+    }
+  };
+  await Promise.all(Array.from({ length: PARALLEL_READS }, readNext));
+  return outputs;
+}
+
+/** Every item of each REST list */
+export async function ghPages(paths) {
+  // gh api --paginate prints one page after another; --jq '.[]' turns them into one object per line
+  const outputs = await ghAll(paths.map((path) => ["api", "--paginate", path, "--jq", ".[]"]));
+  return outputs.map((output) => output.split("\n").filter(Boolean).map((line) => JSON.parse(line)));
 }
 
 export function repoName(override) {

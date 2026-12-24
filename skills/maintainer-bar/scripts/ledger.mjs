@@ -33,6 +33,9 @@ Rows \`ledger.mjs archive\` moved out of ledger.md once their PR merged or close
 
 ${TABLE}`;
 
+const TABLE_HEAD = /^\| PR +\| Head reviewed +\|/;
+const ROW = /^\| #(\d+) \|/;
+
 const paths = () => ({ ledger: join(stateDir(), "ledger.md"), archive: join(stateDir(), "ledger-archive.md") });
 const escape = (text) => text.replace(/\|/g, "\\|").replace(/\n/g, " ");
 
@@ -40,13 +43,20 @@ function rows(file) {
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8")
     .split("\n")
-    .filter((line) => /^\| #\d+ \|/.test(line))
-    .map((line) => ({ pr: Number(line.match(/^\| #(\d+) \|/)[1]), line }));
+    .filter((line) => ROW.test(line))
+    .map((line) => ({ pr: Number(line.match(ROW)[1]), line }));
 }
 
-function write(file, header, list) {
+// Changes rows in place, because anything else in the file is the user's own writing. `edit` returns a row's
+// new line, or undefined to drop it. `added` lines go on top of the table.
+function updateRows(file, header, edit, added = []) {
   stateFolder();
-  writeFileSync(file, header + list.map((row) => row.line).join("\n") + (list.length ? "\n" : ""));
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const lines = (text.trim() ? text : header).split("\n");
+  if (added.length > 0 && !lines.some((line) => TABLE_HEAD.test(line))) lines.push("", ...TABLE.split("\n"));
+  const updated = lines.flatMap((line) => (ROW.test(line) ? (edit(line) ?? []) : [line]));
+  const top = updated.findIndex((line) => TABLE_HEAD.test(line)) + 2;
+  writeFileSync(file, updated.toSpliced(top, 0, ...added).join("\n"));
 }
 
 // PR, head, verdict, date and note. A pipe in a note is stored as \|, which " | " never matches
@@ -83,7 +93,7 @@ export function upsert({ pr, head, verdict, note, replace = false, date = new Da
   const [, , oldVerdict = "", , oldNote = ""] = old ? cells(old.line) : [];
   const text = note === undefined ? oldNote : replace ? note : prependNote(note, oldNote);
   const line = `| #${pr} | ${head.slice(0, 10)} | ${verdict ?? oldVerdict} | ${date} | ${escape(text)} |`;
-  write(ledger, HEADER, old ? list.map((r) => (r === old ? { pr: r.pr, line } : r)) : [{ pr: Number(pr), line }, ...list]);
+  updateRows(ledger, HEADER, (current) => (current === old?.line ? line : current), old ? [] : [line]);
   return line;
 }
 
@@ -94,8 +104,10 @@ function archive(repo) {
   const open = new Set(gh("pr", "list", "--repo", repo, "--author", "@me", "--state", "open", "--limit", "500", "--json", "number").map((pr) => pr.number));
   const done = list.filter((r) => !open.has(r.pr));
   if (done.length === 0) return console.log(`Nothing to archive: all ${list.length} rows are open PRs.`);
-  write(archiveFile, ARCHIVE_HEADER, [...done, ...rows(archiveFile).filter((r) => !done.some((d) => d.pr === r.pr))]);
-  write(ledger, HEADER, list.filter((r) => open.has(r.pr)));
+  const isDone = (line) => done.some((r) => r.pr === Number(line.match(ROW)[1]));
+  const dropDone = (line) => (isDone(line) ? undefined : line);
+  updateRows(archiveFile, ARCHIVE_HEADER, dropDone, done.map((r) => r.line));
+  updateRows(ledger, HEADER, dropDone);
   console.log(`Archived ${done.length} rows of merged or closed PRs (${done.map((r) => `#${r.pr}`).join(" ")}). ${list.length - done.length} rows left.`);
 }
 

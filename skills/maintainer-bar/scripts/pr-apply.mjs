@@ -4,9 +4,10 @@
 // Without --apply it only prints what it would do: the commits it would push and the description diff.
 // It never force-pushes and only touches your own open PRs.
 //
-//   node pr-apply.mjs <n> [--sha <sha>] [--from <path>] [--draft <file>] [--verdict <v>] [--note <text> [--replace-note]] [--apply]
+//   node pr-apply.mjs <n> --sha <sha> [--from <path>] [--draft <file>] [--verdict <v>] [--note <text> [--replace-note]] [--apply]
 //
-//   --sha           push this commit. It must fast-forward the PR's branch
+//   --sha           the commit the review finished with, which the ledger records. It's pushed when it isn't the
+//                   PR's head yet, and has to fast-forward the branch
 //   --from          fetch --sha from this worktree or clone first, when this checkout doesn't have it
 //   --draft         replace the description with this file. The old one is saved to .agents/maintainer-bar/bodies/
 //   --verdict       "ready as is", "cleaned up" or "needs you" (default: the ledger row's)
@@ -39,7 +40,8 @@ const { values: opts, positionals } = parseArgs({
 });
 
 const n = positionals[0];
-if (!/^\d+$/.test(n ?? "")) fail("usage: pr-apply.mjs <n> [--sha <sha>] [--from <path>] [--draft <file>] [--verdict <v>] [--note <text> [--replace-note]] [--apply]");
+if (!/^\d+$/.test(n ?? "")) fail("usage: pr-apply.mjs <n> --sha <sha> [--from <path>] [--draft <file>] [--verdict <v>] [--note <text> [--replace-note]] [--apply]");
+if (!opts.sha) fail("--sha is required: the commit the review finished with, or the head sha in its brief when it changed nothing. Someone may have pushed since");
 if (opts["replace-note"] && !opts.note) fail("--replace-note needs --note");
 if (opts.verdict && !VERDICTS.includes(opts.verdict)) fail(`--verdict is one of: ${VERDICTS.join(", ")}`);
 if (opts.note && opts.note.length > NOTE_LIMIT) fail(`the note is ${opts.note.length} characters. Keep it under ${NOTE_LIMIT} and put details in reports/${n}.md`);
@@ -55,7 +57,8 @@ if (pr.state !== "OPEN" || pr.author.login !== me)
 console.log(`#${n} ${pr.title}${opts.apply ? "" : "  (dry run)"}`);
 let head = pr.headRefOid;
 
-if (opts.sha) {
+if (opts.sha.length >= 7 && head.startsWith(opts.sha)) console.log(`push: ${head.slice(0, 10)} is already the head of ${pr.headRefName}`);
+else {
   if (!pr.headRepository) refuse(`the fork that held ${pr.headRefName} was deleted, so there's no branch to push to`);
   const headRepo = `${pr.headRepositoryOwner.login}/${pr.headRepository.name}`;
   const remote = remoteFor(headRepo) ?? refuse(`no git remote points at ${headRepo}, where ${pr.headRefName} lives. Add one first`);

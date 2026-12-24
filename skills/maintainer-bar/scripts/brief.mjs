@@ -9,7 +9,7 @@
 //   --full   the whole PR, whatever the ledger says
 //   --fresh  the whole PR as a fresh polish pass, which reads the old report only at the end
 //   --out    write the briefs here instead
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -32,6 +32,7 @@ if (positionals.length === 0 || !positionals.every((n) => /^\d+$/.test(n)) || (o
 const repo = repoName(opts.repo);
 const remote = remoteFor(repo) ?? fail(`no git remote points at ${repo}; add one (git remote add upstream <url>)`);
 const state = stateDir();
+if (!existsSync(`${state}.md`)) fail(`no bar at ${state}.md; write it first, as references/bar-template.md describes`);
 const out = opts.out ?? stateFolder("briefs");
 const git = (...args) => sh("git", args, { allowFail: true });
 

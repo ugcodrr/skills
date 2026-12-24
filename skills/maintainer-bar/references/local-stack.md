@@ -21,14 +21,14 @@ If the `merge-train` skill is installed, its `fold-stack.mjs` folds these commit
 
 The reviewer's `fixup!` commits sit on a detached HEAD in its worktree; worktrees share objects, so your checkout can use those SHAs directly. Fold only the ones the user approved.
 
-1. **Back up first.** Save every branch tip to `<record>/tips-before-<timestamp>.txt` with `git for-each-ref --format='%(refname) %(objectname)' refs/heads/<branch>...`, and make a backup ref for each: `git update-ref refs/backup/<timestamp>/<branch> <branch>`. Backup refs stay out of `git branch` and nothing prunes them.
+1. **Back up first.** Make a backup ref for each branch: `git update-ref refs/backup/<timestamp>/<branch> <branch>`. Backup refs stay out of `git branch` and nothing prunes them.
 2. **Check other worktrees.** `git worktree list` shows any stack branch checked out somewhere else. An `update-ref` line moves such a branch anyway and leaves that worktree's files stale, so for those branches use a temporary ref instead (step 3).
 3. **Write the rebase todo yourself.** List every commit from the stack base up with `git log --reverse --format='pick %H %s' <base>..<top>`, then:
    - put `fixup <fixup SHA>` right after the commit each approved fixup names (the SHA can come from the reviewer's worktree; it doesn't have to be in the range);
-   - after each lower branch's last commit, add `update-ref refs/heads/<branch>`, or `update-ref refs/fold/<branch>` for a branch checked out in another worktree. The top branch is the one you rebase, so it needs no line.
+   - after each lower branch's last commit, add `update-ref refs/heads/<branch>`, or `update-ref refs/backup/<timestamp>-new/<branch>` for a branch checked out in another worktree. The top branch is the one you rebase, so it needs no line.
 4. **Run it without an editor.** From the top branch: `GIT_SEQUENCE_EDITOR="cp <todo file>" git rebase -i <base>`. Git hands the editor the todo's path, so `cp` replaces git's todo with yours.
 5. **On a conflict, stop.** `git rebase --abort` puts everything back. Report the conflict; don't resolve it by guessing.
-6. **Check the result.** For each branch, `git diff refs/backup/<timestamp>/<branch> <branch>` shows only the folded fixes for that branch and the ones below it, and `git range-diff <base>..refs/backup/<timestamp>/<top> <base>..<top>` shows which commits changed. For a branch you tracked with `refs/fold/<branch>`, run `git -C <its worktree> reset --keep refs/fold/<branch>` when that worktree is clean and no session is using it (otherwise ask the user), then `git update-ref -d refs/fold/<branch>`.
+6. **Check the result.** For each branch, `git diff refs/backup/<timestamp>/<branch> <branch>` shows only the folded fixes for that branch and the ones below it, and `git range-diff <base>..refs/backup/<timestamp>/<top> <base>..<top>` shows which commits changed. For a branch you tracked with `refs/backup/<timestamp>-new/<branch>`, run `git -C <its worktree> reset --keep refs/backup/<timestamp>-new/<branch>` when that worktree is clean and no session is using it (otherwise ask the user).
 7. **Undo, if the user wants the old stack back:** `git update-ref refs/heads/<branch> refs/backup/<timestamp>/<branch>` for each branch.
 
 For branches joined by merges, commit each fix on its own branch and merge it up instead.
