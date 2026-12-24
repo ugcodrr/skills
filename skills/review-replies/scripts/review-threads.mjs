@@ -15,8 +15,11 @@
 // Exits 0 when nothing is waiting, 1 when something is, 2 when gh or git failed.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { parseArgs } from "node:util";
-import { spawnSync } from "node:child_process";
+import { parseArgs, promisify } from "node:util";
+import { execFile, spawnSync } from "node:child_process";
+
+const PARALLEL_QUERIES = 6;
+const run = promisify(execFile);
 
 // Exit 1 means findings, so a bad flag or settings file must not end that way
 process.on("uncaughtException", (error) => {
@@ -97,10 +100,20 @@ const list = (log) => {
 };
 const quote = (text) => text.trim().split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
 const day = (iso) => iso.slice(0, 10);
-let waiting = 0;
+const prs = new Map();
+const queue = [...new Set(numbers)];
+const queryNext = async () => {
+  while (queue.length > 0) {
+    const number = queue.shift();
+    const { stdout } = await run("gh", ["api", "graphql", "-f", `query=${QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${number}`], { maxBuffer: 256 << 20 }).catch((error) => {
+      throw new Error(`can't read #${number}: ${(error.stderr || error.message).trim()}`);
+    });
+    prs.set(number, JSON.parse(stdout).data.repository.pullRequest);
+  }
+};
+await Promise.all(Array.from({ length: PARALLEL_QUERIES }, queryNext));
 
-for (const number of numbers) {
-  const pr = JSON.parse(sh("gh", ["api", "graphql", "-f", `query=${QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${number}`])).data.repository.pullRequest;
+const waitingOnAuthor = (pr) => {
   const me = pr.author.login;
   const lastAuthor = (thread) => thread.comments.nodes.at(-1)?.author;
 
@@ -125,15 +138,27 @@ for (const number of numbers) {
       r.author?.login !== me && !isBot(r.author) && r.submittedAt > mine && (r.body.trim() || r.state === "CHANGES_REQUESTED") && !rerequested(r) && !approvedLater(r),
   );
   const comments = pr.comments.nodes.filter((c) => c.author?.login !== me && !isBot(c.author) && c.createdAt > mine);
+  return { threads, waitingOnReviewer, reviews, comments, count: threads.length + reviews.length + comments.length };
+};
 
+const found = new Map([...prs].map(([number, pr]) => [number, waitingOnAuthor(pr)]));
+const fetchArgs = (numbers) => ["-C", root, "fetch", "-q", remote, ...numbers.map((number) => `+refs/pull/${number}/head:refs/pr/${number}`)];
+const toFetch = [...found.keys()].filter((number) => found.get(number).count > 0);
+// One missing ref fails the whole fetch, so then the loop fetches each PR alone and stops only at the missing one
+const fetchedTogether = toFetch.length > 1 && spawnSync("git", fetchArgs(toFetch)).status === 0;
+
+let waiting = 0;
+for (const number of numbers) {
+  const pr = prs.get(number);
+  const { threads, waitingOnReviewer, reviews, comments, count } = found.get(number);
   const file = join(dir, `${number}.threads.md`);
-  if (threads.length + reviews.length + comments.length === 0) {
+  if (count === 0) {
     rmSync(file, { force: true });
     continue;
   }
   waiting++;
 
-  sh("git", ["-C", root, "fetch", "-q", remote, `+refs/pull/${number}/head:refs/pr/${number}`]);
+  if (!fetchedTogether) sh("git", fetchArgs([number]));
   const since = (iso, path) => sh("git", ["-C", root, "log", `--since=${iso}`, "--format=%h %s", `refs/pr/${number}`, "--", ...(path ? [path] : [])]).trim();
 
   const head = pr.isCrossRepository ? `${pr.headRepository?.nameWithOwner ?? "a fork"}:${pr.headRefName}` : pr.headRefName;
