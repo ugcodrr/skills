@@ -3,8 +3,9 @@
  * The git and PR facts a thread checks before it settles: uncommitted work in this worktree, every
  * stash, and for each branch (plus the current one, or a detached HEAD) where it stands against the
  * remotes' live heads, where it's checked out and its PRs. Read-only with no fetch: one ls-remote
- * per remote, one gh call per branch and one per open PR for its unresolved review threads. Exits 0,
- * or 2 when a fact couldn't be read (an UNKNOWN line).
+ * per remote, one gh call per branch and one per open PR for its unresolved review threads, plus one
+ * for a PR with 100 checks or more, or whose mergeable state GitHub hadn't worked out. Exits 0, or 2
+ * when a fact couldn't be read (an UNKNOWN line).
  *
  *   node <this skill's folder>/scripts/settle-facts.mjs [branch…] [--remote <name>] [--no-gh]
  *
@@ -15,7 +16,7 @@
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 
-// Exit 1 means findings, so a bad flag or settings file must not end that way
+// Node exits 1 on an uncaught error, but 2 is this script's code for "couldn't check"
 process.on("uncaughtException", (error) => {
   console.error(`settle-facts: ${error.message}`);
   process.exit(2);
@@ -51,6 +52,8 @@ const git = (...args) => run("git", args);
 const lines = (text) => (text ?? "").split("\n").filter(Boolean);
 const short = (sha) => sha.slice(0, 10);
 
+const MERGEABLE_WAIT_MS = 3000;
+
 let incomplete = false;
 function unknown(message) {
   incomplete = true;
@@ -70,7 +73,7 @@ const snapshots = new Map();
 
 console.log(`worktree ${top} (${current ?? "detached HEAD"})`);
 
-const status = git("status", "--porcelain");
+const status = git("status", "--porcelain", "--untracked-files=normal");
 if (status === undefined) unknown("git status failed");
 else {
   const changed = lines(status);
@@ -155,7 +158,7 @@ function remoteOnly(branch) {
 
 /** Prints where the commit stands and returns how many of its commits no live remote branch has */
 function standing(local, branch, remote) {
-  if (!remote) return unknown("no remote to compare with (pass --remote)");
+  if (!remote) return unknown(remotes.length === 0 ? "this repo has no remote, so every commit exists only here" : "can't tell which remote to compare with (pass --remote)");
 
   const snapshot = liveHeads(remote);
   if (!snapshot) return unknown(`couldn't reach ${remote}, so whether it has these commits is unknown`);
@@ -201,17 +204,26 @@ function pullRequests(branch, local, loose) {
     return unknown("couldn't list PRs with gh (pass --no-gh outside GitHub)");
   }
 
+  // GitHub works out mergeable only once someone asks, so the first read of an idle PR says UNKNOWN
+  const undecided = prs.filter((pr) => pr.state === "OPEN" && pr.mergeable === "UNKNOWN");
+  if (undecided.length > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, MERGEABLE_WAIT_MS);
+  for (const pr of undecided) pr.mergeable = run("gh", ["pr", "view", pr.url, "--json", "mergeable", "--jq", ".mergeable"]) || pr.mergeable;
+
   // gh matches the branch name only, so a fork's branch of the same name shows up too
   for (const pr of prs) {
     const state = pr.state === "OPEN" ? (pr.isDraft ? "draft" : "open") : pr.state.toLowerCase();
     const review = pr.reviewDecision ? `, ${pr.reviewDecision.toLowerCase().replaceAll("_", " ")}` : "";
     const fork = pr.isCrossRepository ? ` from ${pr.headRepositoryOwner?.login ?? "a fork"}` : "";
+    const isUndecided = pr.state === "OPEN" && pr.mergeable === "UNKNOWN";
     const conflicts = pr.state === "OPEN" && pr.mergeable === "CONFLICTING" ? ", conflicts" : "";
     const head = !pr.headRefOid ? "unknown" : local && pr.headRefOid === local ? "same as local" : `at ${short(pr.headRefOid)}`;
     const unresolved = pr.state === "OPEN" ? unresolvedThreads(pr.url) : 0;
     const threads = unresolved > 0 ? `, ${unresolved} unresolved ${unresolved === 1 ? "thread" : "threads"}` : "";
-    console.log(`  PR #${pr.number} "${pr.title}"${fork}: ${state}${review}${conflicts}${threads}, base ${pr.baseRefName}, head ${head}, checks ${checks(pr.statusCheckRollup ?? [])}  ${pr.url}`);
+    const rollup = allChecks(pr);
+    console.log(`  PR #${pr.number} "${pr.title}"${fork}: ${state}${review}${conflicts}${threads}, base ${pr.baseRefName}, head ${head}, checks ${checks(rollup)}  ${pr.url}`);
     if (unresolved === undefined) unknown(`couldn't read the review threads on #${pr.number}`);
+    if (isUndecided) unknown(`GitHub hasn't worked out whether #${pr.number} conflicts with ${pr.baseRefName}; try again in a minute`);
+    if (!rollup) unknown(`#${pr.number} has 100 or more checks and they couldn't all be read`);
     // A squash or rebase merge leaves the branch's own commits on no remote branch
     if (loose > 0 && pr.state === "MERGED" && pr.headRefOid === local) console.log(`    merged at this commit, so those ${loose} are in ${pr.baseRefName}`);
   }
@@ -222,17 +234,24 @@ function pullRequests(branch, local, loose) {
 function unresolvedThreads(url) {
   const { host, pathname } = new URL(url);
   const [, owner, name, , number] = pathname.split("/");
-  const query = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}";
-  const json = run("gh", ["api", "graphql", "--hostname", host, "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`]);
+  const query = "query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{isResolved}}}}}";
+  const resolved = run("gh", ["api", "graphql", "--paginate", "--jq", ".data.repository.pullRequest.reviewThreads.nodes[].isResolved", "--hostname", host, "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`]);
+  return resolved?.split("\n").filter((line) => line === "false").length;
+}
 
+// gh pr list stops at 100 checks per PR, but gh pr view reads them all
+function allChecks(pr) {
+  const listed = pr.statusCheckRollup ?? [];
+  if (listed.length < 100) return listed;
   try {
-    return JSON.parse(json).data.repository.pullRequest.reviewThreads.nodes.filter((thread) => !thread.isResolved).length;
+    return JSON.parse(run("gh", ["pr", "view", pr.url, "--json", "statusCheckRollup"])).statusCheckRollup;
   } catch {
     return undefined;
   }
 }
 
 function checks(rollup) {
+  if (!rollup) return "unknown";
   if (rollup.length === 0) return "none";
 
   // A rerun leaves the old run in the rollup; keep the latest when every run has its own start time
