@@ -25,6 +25,7 @@ Prefer another model, since it has different blind spots. A fresh agent of the s
 
 - **T3 Code**: `delegate_task` with role `review` and another provider if `orchestrator_capabilities` lists one.
 - **Claude Code**: a fresh Agent, never a fork, which would inherit your conclusion. If the Codex CLI is installed, `codex exec --sandbox read-only --output-last-message <tmp>/answer.md - < <tmp>/brief.md` is another model.
+- **Codex, Cursor or another host with subagents**: a fresh subagent that gets only the brief. If the Claude Code CLI is installed, `claude -p --permission-mode plan < <tmp>/brief.md` is another model.
 - **Otherwise**: give the user the brief to paste into another model.
 
 ## 3. Write the brief

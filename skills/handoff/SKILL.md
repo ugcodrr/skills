@@ -37,7 +37,7 @@ Then read it once as a stranger, and rewrite any line that only makes sense if y
 
 ## 4. Put it where it survives
 
-Use the place the user named. Otherwise write `.agents/handoff/<YYYY-MM-DD>-<slug>.md` in the main checkout (the first path `git worktree list` prints), since this worktree may be removed. Keep the folder out of git with a `.gitignore` of `*` inside it, unless the project tracks it.
+Use the place the user named. Otherwise write `.agents/handoff/<YYYY-MM-DD>-<slug>.md` in the main checkout (the first path `git worktree list` prints), since this worktree may be removed. Keep the folder out of git with a `.gitignore` of `*` inside it, unless the project tracks it. If the host blocks a write outside your worktree, put the whole note in the reply.
 
 Then reply with the path and a short prompt in a code block, ready to paste into a new chat: the next step as an instruction, the file to read first, and anything that must not be lost. If the reader is on another machine, or there's no repo, the block holds the whole note instead, since a file git ignores won't reach them.
 

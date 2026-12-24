@@ -14,7 +14,7 @@ The project wins: a PR template (`.github/`, `docs/` or the root, any case), the
 ## 2. Gather
 
 - **The PR, if there is one**: `gh pr view --json number,title,body,baseRefName,url,closingIssuesReferences`. Diff against its base, which may be another PR's branch. Then the description names the parent.
-- **The change**: the log and full diff of `<base>...HEAD`. Uncommitted changes aren't in it, so leave them out and say so.
+- **The change**: `git log <base>..HEAD` and the full `git diff <base>...HEAD`. Uncommitted changes aren't in it, so leave them out and say so.
 - **Linked issues** from the PR, the commits or the branch name. Read them for what was wrong.
 - **Evidence**: test runs, screenshots and numbers from this thread or the PR. Use only what exists.
 - **The current body**: keep what's still true and anything the user added by hand.

@@ -8,7 +8,7 @@ This is what the skill repos people actually use have in common ([anthropics/ski
 - **There's one table of skills** with a one-line "use it when" for each, so people can find one in seconds.
 - **Every skill stands alone.** A folder holds `SKILL.md` and any `scripts/`, `references/` or `assets/` it needs. You can copy just that folder and it works.
 - **Skills are small and composable.** Matt Pocock's are short enough to fork, and superpowers chains narrow skills into one workflow. Neither ships one giant prompt.
-- **Each skill has opinions.** It takes a position (`grill-me` won't stop asking questions, `thermo-nuclear` won't go easy on you). A vague "helpful assistant" skill gets ignored.
+- **Each skill has opinions.** It takes a position (`grill-me` won't stop asking questions). A vague "helpful assistant" skill gets ignored.
 - **The skills get tested.** superpowers runs its skills against subagents under pressure to see whether they hold up. At the least, try every trigger phrase and read the output cold.
 - **They follow the open format** ([agentskills.io](https://agentskills.io)): `name` and `description` frontmatter and plain markdown, so the same folder works in Claude Code, Codex, Cursor and the rest.
 
@@ -51,5 +51,5 @@ This is what the skill repos people actually use have in common ([anthropics/ski
 2. Keep a rewrite only if it's at least as good as the old version. Shorter isn't better if the results get worse. If no skill does as well, consider dropping the skill. Two tasks catch a clear regression, not a small difference.
 3. Read the output as someone seeing it cold. Cut anything they'd skip.
 4. Check the description triggers on the phrases you listed and not on its neighbors.
-5. Run the `skill-lint` skill on it and fix every error.
+5. Run the `skill-lint` skill on it and fix every error. If you changed a script, run `node --test` from the repo root too.
 6. Add a row to the README table and list it in a plugin in `.claude-plugin/marketplace.json`.

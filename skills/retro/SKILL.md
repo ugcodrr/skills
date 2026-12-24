@@ -34,7 +34,7 @@ The most specific place that's loaded when the rule matters:
 Write each proposal as the line itself, in the voice of the file it goes into, with why and where under it. Seven at most, best first. If nothing survives, say "Nothing new: the instructions already cover what came up," and stop.
 
 ```
-Retro: 4 proposals from 7 corrections (2 already in AGENTS.md, 1 one-off).
+Retro: 4 proposals from 6 corrections (1 already in AGENTS.md, 1 one-off).
 
 1. AGENTS.md, "Testing": "Run `pnpm test --filter <package>`, never bare `pnpm test`: the full suite needs a local database."
    Why: corrected twice ("it'll hang, filter it").
@@ -42,8 +42,8 @@ Retro: 4 proposals from 7 corrections (2 already in AGENTS.md, 1 one-off).
    Why: "don't amend, I already pulled that", said as a standing rule.
 3. Skill `release`, step 3: "Read the version from package.json, not the latest tag. Tags lag on hotfix branches."
    Why: wrong assumption, the release notes had to be redone.
-4. Memory: "The test database here needs `make db-up` before `npm test`."
-   Why: compose failed twice before the user explained it.
+4. Memory: "Postgres runs on port 5433 on this machine, since another project uses 5432."
+   Why: the connection failed twice before the user explained it.
 
 Dropped: "use a bar chart" (one-off); "don't push without asking" (AGENTS.md, "Git" already says it).
 ```
