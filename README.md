@@ -28,6 +28,10 @@ Install the skills from https://github.com/ugcodrr/skills.
 
 Or copy a folder from `skills/` into `~/.claude/skills/`, or your agent's skills folder, and edit it.
 
+The scripts need Node 20 or later and git. The ones that read pull requests also need the [GitHub CLI](https://cli.github.com) 2.48 or later, logged in. gridlines and pr-visuals need Playwright, and each says how to install it.
+
+Then ask in plain words ("can I close this?") or name the skill: `/settle`, or `/threads:settle` if you installed the plugin.
+
 ## Skills
 
 ### threads
@@ -77,7 +81,7 @@ Deciding when an agent should ask you something works better as a few lines in y
 
 ## Settings
 
-Skills that need your project's details, like a verify command, a maintainer's bar or the probes to compare, read them from `.agents/<skill>.md` or `.agents/<skill>.json` in the project, or from `~/.agents/` for settings you want everywhere. Most ship an example in their `references/` folder and work without one where they can. Settings live outside the skill folder, so updating a plugin never overwrites them.
+Skills that need your project's details, like a verify command, a maintainer's bar or the probes to compare, read them from `.agents/<skill>.md` or `.agents/<skill>.json` in the project. Some also read `~/.agents/`, for settings you want everywhere. Most ship an example in their `references/` folder and work without one where they can. Settings live outside the skill folder, so updating a plugin never overwrites them.
 
 ## How they're written
 
@@ -87,7 +91,7 @@ Every skill here follows [docs/STYLE.md](docs/STYLE.md). The short version:
 - The body opens with its goal, gives the few rules that matter and why, and shows one example of the output.
 - Anything deterministic goes in a script: plain Node, no dependencies. Long reference material goes in `references/`.
 - Each skill is read-only or asks before it does anything you can't undo.
-- Each skill gets tested against its old version and against no skill at all.
+- New skills and rewrites get tested against the old version and against no skill at all.
 
 ## License
 
