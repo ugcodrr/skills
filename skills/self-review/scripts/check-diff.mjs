@@ -7,7 +7,8 @@
 //   node check-diff.mjs --base <sha>^ --head <sha>    one commit, or another branch, without the working tree
 //
 // The base defaults to the ref the current branch was created from (its reflog), else the branch with the
-// nearest merge-base. Without --head, uncommitted and untracked files count.
+// nearest merge-base. A branch's own remote copy counts only on the default branch. Without --head,
+// uncommitted and untracked files count.
 //
 // Settings come from .agents/self-review.json in the repo, over ~/.agents/self-review.json; see
 // references/self-review.example.json. Every key is optional.
@@ -17,7 +18,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 // Exit 1 means findings, so a bad flag or settings file must not end that way
@@ -53,7 +54,10 @@ if (!tryGit("rev-parse", "--verify", "--quiet", "HEAD")) stop("no commits yet, s
 
 const KNOWN_KEYS = ["verify", "protected", "licenseHeader", "deny", "americanSpelling", "commentBlockLines", "commentDensity", "endOfLineComments"];
 const SETTINGS = ".agents/self-review.json";
-const configFiles = [join(homedir(), SETTINGS), SETTINGS].filter((path) => existsSync(path));
+// An uncommitted settings file lives only in the main checkout, and a linked worktree must not skip its rules
+const common = git("rev-parse", "--path-format=absolute", "--git-common-dir").trim();
+const mainSettings = basename(common) === ".git" ? join(dirname(common), SETTINGS) : SETTINGS;
+const configFiles = [join(homedir(), SETTINGS), existsSync(SETTINGS) ? SETTINGS : mainSettings].filter((path) => existsSync(path));
 const config = Object.assign({}, ...configFiles.map(readConfig));
 for (const key of ["protected", "deny"]) if (config[key] && !Array.isArray(config[key])) stop(`"${key}" in the settings must be a list.`);
 const commentLimit = config.commentBlockLines ?? 2;
@@ -103,8 +107,12 @@ const numstat = readNumstat();
 const whitespaceBlind = readNumstat("-w", "--ignore-blank-lines");
 const addedByFile = readAddedLines();
 
+const committedTexts = new Map();
 const headText = (path) => {
-  if (options.head) return tryGit("show", `${options.head}:${path}`);
+  if (options.head) {
+    if (!committedTexts.has(path)) committedTexts.set(path, tryGit("show", `${options.head}:${path}`));
+    return committedTexts.get(path);
+  }
   // A submodule or a symlink to a folder is a changed path with no text of its own
   return existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
 };
@@ -335,7 +343,7 @@ if (config.americanSpelling) {
 // Output
 
 const status = [];
-const statusFields = options.head ? [] : git("status", "--porcelain", "-z").split("\0");
+const statusFields = options.head ? [] : git("status", "--porcelain", "--untracked-files=normal", "-z").split("\0");
 for (let i = 0; i < statusFields.length; i++) {
   if (!statusFields[i]) continue;
   status.push(statusFields[i]);
@@ -345,7 +353,7 @@ const untrackedCount = status.filter((line) => line.startsWith("??")).length;
 const uncommitted = status.length - untrackedCount;
 if (status.length > 0) {
   const parts = [uncommitted && `${uncommitted} modified`, untrackedCount && `${untrackedCount} untracked`].filter(Boolean).join(", ");
-  report("WARN", "working tree", `uncommitted work (${parts}). Commit it before you hand back, or delete scratch files`);
+  report("WARN", "working tree", `uncommitted work (${parts}). Commit it if you're allowed to or name it in the report, and delete scratch files`);
 }
 
 console.log(`base: ${base} (${baseReason}), merge-base ${short}`);
@@ -391,21 +399,27 @@ function resolveBase() {
   }
 
   const branch = git("branch", "--show-current").trim();
+  // A pushed feature branch's own remote copy would make only the unpushed commits count, but on the default
+  // branch that copy is the right base
+  const remoteCopies = branch ? git("remote").split("\n").filter(Boolean).map((remote) => `${remote}/${branch}`) : [];
+  const remoteDefaults = git("for-each-ref", "--format=%(symref)", "refs/remotes/*/HEAD").split("\n").filter(Boolean);
+  // `git remote add` sets no remote HEAD, so the name has to say which branch is the default
+  const isDefault = remoteDefaults.length > 0 ? remoteDefaults.some((ref) => remoteCopies.includes(ref.replace("refs/remotes/", ""))) : ["main", "master"].includes(branch);
+  const isOwnCopy = (ref) => !isDefault && remoteCopies.includes(ref.replace(/^(refs\/)?remotes\//, ""));
+
   const created = branch &&
     tryGit("reflog", "show", "--format=%gs", `refs/heads/${branch}`)?.trim().split("\n").at(-1)?.match(/^branch: Created from (.+)$/)?.[1];
-  if (created && created !== "HEAD" && tryGit("rev-parse", "--verify", "--quiet", `${created}^{commit}`))
+  if (created && created !== "HEAD" && !isOwnCopy(created) && tryGit("rev-parse", "--verify", "--quiet", `${created}^{commit}`))
     return fresher(created, `${branch} was created from it`);
   // `checkout -b` records "Created from HEAD"; HEAD's reflog names what was checked out then
   if (created === "HEAD") {
     const moved = new RegExp(`^checkout: moving from (.+) to ${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
     const from = tryGit("reflog", "show", "--format=%gs", "HEAD")?.trim().split("\n").reverse().map((line) => line.match(moved)?.[1]).find(Boolean);
-    if (from && from !== branch && tryGit("rev-parse", "--verify", "--quiet", `${from}^{commit}`)) return fresher(from, `${branch} was created from it`);
+    if (from && from !== branch && !isOwnCopy(from) && tryGit("rev-parse", "--verify", "--quiet", `${from}^{commit}`)) return fresher(from, `${branch} was created from it`);
   }
 
-  // A pushed feature branch's own remote copy would make only the unpushed commits count, but on the default
-  // branch that copy is the right base
-  const isDefault = branch && tryGit("symbolic-ref", "--short", "refs/remotes/origin/HEAD")?.trim() === `origin/${branch}`;
-  const skip = (ref, symref) => !ref || symref || ref === branch || (!isDefault && ref.endsWith(`/${branch}`));
+  const skip = (ref, symref) => !ref || symref || ref === branch || isOwnCopy(ref);
+  let isElsewhere = false;
   let best;
   const consider = (ref, behind, ahead) => {
     if (!best || behind < best[1] || (behind === best[1] && ahead < best[2])) best = [ref, behind, ahead];
@@ -418,6 +432,7 @@ function resolveBase() {
       const [ref, symref, counts] = entry.split("\0");
       if (skip(ref, symref) || !counts) continue;
       const [ahead, behind] = counts.split(" ").map(Number);
+      isElsewhere ||= behind === 0;
       if (behind === 0 || behind === total) continue;
       consider(ref, behind, ahead);
     }
@@ -427,6 +442,7 @@ function resolveBase() {
       const [ref, symref] = entry.split("\0");
       if (skip(ref, symref)) continue;
       const mb = tryGit("merge-base", ref, "HEAD")?.trim();
+      isElsewhere ||= mb === head;
       if (!mb || mb === head) continue;
       consider(ref, Number(git("rev-list", "--count", `${mb}..HEAD`)), Number(git("rev-list", "--count", `${mb}..${ref}`)));
     }
@@ -434,7 +450,11 @@ function resolveBase() {
   if (best) return fresher(best[0], "nearest merge-base; pass --base if that's not the branch you started from");
 
   const upstream = tryGit("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")?.trim();
-  if (upstream) return [upstream, "the upstream; every other branch already has these commits"];
+  if (upstream && !isOwnCopy(upstream)) return [upstream, "the upstream; every other branch already has these commits"];
+  const ownCopy = remoteCopies.find((ref) => isOwnCopy(ref) && tryGit("rev-parse", "--verify", "--quiet", `refs/remotes/${ref}`));
+  // With unpushed commits, "every branch has them" would only mean a branch cut from this one
+  const hasUnpushed = ownCopy && git("rev-list", "--count", `${ownCopy}..HEAD`).trim() !== "0";
+  if (ownCopy && (hasUnpushed || !isElsewhere)) stop(`the only base left is ${ownCopy}, this branch's own remote copy. Fetch the branch it started from, or pass --base.`);
   return ["HEAD", "every branch already has these commits, so only uncommitted work counts; pass --base to review commits"];
 }
 
