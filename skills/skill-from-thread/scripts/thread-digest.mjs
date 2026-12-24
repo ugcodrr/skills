@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Prints a short timeline of one Claude Code or Codex session to draft a skill from: what the user asked and
 // corrected, what the agent said, each tool call (its name plus the command or file), and the first line of each
-// failed call. Tool output is left out, and env values, URL credentials and queries, and long tokens are masked.
-// Read-only.
+// failed call. Tool output is left out, and env values, URL queries, long tokens and
+// credentials in URLs, common flags and headers are masked. Read-only.
 //
 //   node thread-digest.mjs <session id, its first 8+ characters, or a .jsonl path>
 //
@@ -54,8 +54,14 @@ function findLog(id) {
 const SECRETISH = /[0-9a-f]{8}-[0-9a-f]{4}-[\w-]*|(?=[A-Za-z_+=-]*\d)[A-Za-z0-9_+=-]{32,}|\b(?:(?:sk|pk|ghp|gho|ghs|github_pat|glpat|xox[a-z])[-_]|AKIA)[\w-]{12,}/gi;
 function mask(text) {
   return text
-    .replace(/\b(\w+)=("[^"]*"|'[^']*'|\S+)/g, (whole, name, value) => (/^[A-Z_][A-Z0-9_]*$/.test(name) && value.length > 3 ? `${name}=…` : whole))
-    .replace(/(\bmysql\w*\b[^\n;|&]*?\s-p)\S+/g, "$1…")
+    .replace(/\b(\w+)=("[^"]*"|'[^']*'|\S+)/g, (whole, name, value) => ((/^[A-Z_][A-Z0-9_]*$/.test(name) || /key|token|secret|pass/i.test(name)) && value.length > 3 ? `${name}=…` : whole))
+    .replace(/(\b(?:mysql\w*|sshpass|(?:docker|podman) login)\b[^\n;|&]*?\s-p\s*)\S+/g, "$1…")
+    .replace(/(\bredis-cli\b[^\n;|&]*?\s-a\s*)\S+/g, "$1…")
+    .replace(/(\s(?:-u|--(?:proxy-)?user)[\s=]*)[^\s:]+:\S+/g, "$1…")
+    .replace(/(\s--?(?:[\w-]*(?:token|secret|secret-string|password|passwd|passphrase)|(?:[\w-]*-)?(?:pass(?:in|out)?|(?:store|key|db)pass|(?:api|(?:secret)?access|secret|private)?key))(?:=|\s+(?!-)))(?:"[^"]*"|'[^']*'|\S+)/gi, "$1…")
+    .replace(/(\b(?:Authorization: *(?:(?:basic|bearer|digest|token) +)?|bearer +))[^\s"']+/gi, "$1…")
+    .replace(/(\b(?:[\w-]+-key|[\w-]*(?:token|secret|password)): *)[^\s"']+/gi, "$1…")
+    .replace(/(\bCookie: *)[^"'\n]+/gi, "$1…")
     .replace(/(\w+:\/\/)[^/\s@]*@/g, "$1")
     .replace(/(\w+:\/\/[^\s?#]+)\?\S*/g, "$1?…")
     .replace(SECRETISH, "…");

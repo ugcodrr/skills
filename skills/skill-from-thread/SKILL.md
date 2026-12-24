@@ -15,7 +15,7 @@ For the current conversation, reread it from the first message. For another one,
 node <this skill's folder>/scripts/thread-digest.mjs <session id, its first 8+ characters, or a .jsonl path>
 ```
 
-It prints a timeline of one Claude Code or Codex session with tool output left out and secrets masked. Long messages are cut, so if a correction ends in "…", read that message in the log. Claude Code session ids are the file names in `~/.claude/projects/<project folder>/`, and Codex ids end the `rollout-*.jsonl` names under `~/.codex/`.
+It prints a timeline of one Claude Code or Codex session with tool output left out and likely keys masked. A password can still show (typed in a message, piped from `echo`, or in a flag or header it doesn't know), so check anything you copy. Long messages are cut, so if a correction ends in "…", read that message in the log. Claude Code session ids are the file names in `~/.claude/projects/<project folder>/`, and Codex ids end the `rollout-*.jsonl` names under `~/.codex/`.
 
 ## 2. Find what worked
 
