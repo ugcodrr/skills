@@ -152,26 +152,30 @@ const stuck = prs.filter((pr) => !pr.isCrossRepository && heads.has(pr.headRefNa
 const CACHE = join(stateDir, "cache.json");
 const cache = existsSync(CACHE) ? JSON.parse(readFileSync(CACHE, "utf8")) : {};
 const used = {};
-const cached = async (key, compute) => {
-  used[key] = cache[key] ?? (await compute());
-  return used[key];
+const cached = async (key, args, read) => {
+  if (cache[key] !== undefined) return (used[key] = cache[key]);
+  const result = await shAsync("git", args);
+  // merge-tree exits 1 on conflicts; anything else is a failure, which the next run has to retry
+  if (result.status === 0 || result.status === 1) return (used[key] = read(result));
+  if (process.exitCode !== 2) console.error(`merge-train: git ${args[0]} failed, so conflicts can be missing below: ${result.stderr.trim().split("\n")[0]}`);
+  process.exitCode = 2;
+  return read(result);
 };
 
 /** Conflicted file names, or [] when the two commits merge cleanly */
 const conflicts = (a, b) =>
-  cached(`merge:${a}:${b}`, async () => {
-    const result = await shAsync("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", a, b]);
-    if (result.status === 0) return [];
-    if (result.status !== 1) return [`(merge-tree failed: ${result.stderr.trim().split("\n")[0]})`];
-    return result.stdout.trim().split("\n").slice(1).filter(Boolean);
+  cached(`merge:${a}:${b}`, ["merge-tree", "--write-tree", "--name-only", "--no-messages", a, b], ({ status, stdout, stderr }) => {
+    if (status === 0) return [];
+    if (status !== 1) return [`(merge-tree failed: ${stderr.trim().split("\n")[0]})`];
+    return stdout.trim().split("\n").slice(1).filter(Boolean);
   });
 
 // GitHub lists a renamed file under its new path only, which misses a rename against an edit or
 // delete of the old path, so take both paths from git
 const changedFiles = (base, head) =>
-  cached(`diff:${base}:${head}`, async () => (await shAsync("git", ["diff", "--name-only", "--no-renames", `${base}...${head}`])).stdout.split("\n").filter(Boolean));
+  cached(`diff:${base}:${head}`, ["diff", "--name-only", "--no-renames", `${base}...${head}`], ({ stdout }) => stdout.split("\n").filter(Boolean));
 
-const behind = (base, head) => cached(`behind:${base}:${head}`, async () => Number((await shAsync("git", ["rev-list", "--count", `${head}..${base}`])).stdout.trim()));
+const behind = (base, head) => cached(`behind:${base}:${head}`, ["rev-list", "--count", `${head}..${base}`], ({ stdout }) => Number(stdout.trim()));
 
 const perPr = await pool(prs, async (pr) => {
   const trunk = trunkOf(pr.number);
@@ -233,6 +237,7 @@ const lockfileCount = countBy(pairConflicts.filter(({ lockfileOnly }) => lockfil
 writeFileSync(CACHE, JSON.stringify(opts.only ? { ...cache, ...used } : used));
 
 const title = (n) => `#${n} ${scope.get(n)?.title ?? ""}`.trimEnd();
+const others = `other open PRs${author === "any" ? "" : ` by ${author}`}${opts.bots ? "" : " (bots left out)"}`;
 const lockfileNote = (n) => (lockfileCount.has(n) ? `, plus lockfile-only conflicts with ${lockfileCount.get(n)}` : "");
 
 if (opts.only) {
@@ -257,9 +262,9 @@ if (opts.only) {
       i.pending.length && `running: ${i.pending.join(", ")}`,
     ].filter(Boolean).join("; ");
     console.log(`${title(n)}: ${state}`);
-    console.log(`  ${partners.length ? `conflicts with ${partners.join("; ")}` : "no conflicts with other open PRs"}${lockfileNote(n)}`);
+    console.log(`  ${partners.length ? `conflicts with ${partners.join("; ")}` : `no conflicts with ${others}`}${lockfileNote(n)}`);
   }
-  process.exit(0);
+  process.exit();
 }
 
 const all = [...info.values()];
@@ -276,7 +281,7 @@ const lines = [
   `${defaultBranch} ${short(trunkTip.get(defaultBranch) ?? heads.get(defaultBranch) ?? "")}. ${prs.length} open PRs${author === "any" ? "" : ` by ${author}`}${opts.bots ? "" : " (bots left out)"}; ${pairs.size} pairs share a file, ${realConflicts.length} of them conflict, and ${pairConflicts.length - realConflicts.length} more only in lockfiles.`,
   "",
   ...section(
-    "Ready, no conflicts with anything open",
+    `Ready, no conflicts with ${others}`,
     ready.filter((i) => !conflictCount.has(i.pr.number)).map((i) => `- ${title(i.pr.number)}${into(i)}${lockfileNote(i.pr.number)}${i.pending.length ? ` (checks running: ${firstFew(i.pending)})` : ""}`),
     ...(lockfileCount.size > 0 ? ["Whichever of a lockfile-only pair merges second regenerates the lockfile."] : []),
   ),

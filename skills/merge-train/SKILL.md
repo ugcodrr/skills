@@ -11,7 +11,7 @@ Answer what can merge now, in what order, and what has to change first. Then do 
 - Carry fixes up a pushed stack with merge commits, not a rebase. The only force-push is a restack's `--force-with-lease`, and each PR needs its own OK for that.
 - Ask for the pushes and the order in one batch, recommendation first (AskUserQuestion in Claude Code, otherwise one message with numbered options). In an unattended run push nothing, and list each push under "Needs you".
 
-The scripts run from any checkout of the repo as `node <this skill's folder>/scripts/<name>.mjs`, and need `gh` logged in and git 2.38 or newer. Settings are optional, in `.agents/merge-train.json` (see `references/merge-train.json`): `verify`, `author` (`@me` by default), `botAuthors` and `lockfiles`. `verify` runs in a fresh worktree, so it has to install dependencies too. Without it, take the command from the project's instructions.
+The scripts run from any checkout of the repo as `node <this skill's folder>/scripts/<name>.mjs`, and need `gh` logged in and git 2.38 or newer (2.45 for `fold-stack.mjs`). Settings are optional, in `.agents/merge-train.json` (see `references/merge-train.json`): `verify`, `author` (`@me` by default), `botAuthors` and `lockfiles` (it replaces the built-in list, so name every lockfile you use). `verify` runs in a fresh worktree, so it has to install dependencies too. Without it, take the command from the project's instructions.
 
 ## Plan
 
@@ -25,7 +25,7 @@ It only reads, apart from fetching each PR's head as `refs/pr/<n>`. It prints a 
 - `--check` says whether an existing plan is still current. Exit 1 means stale, so rerun the plan.
 - Plan while a parent PR is still open. The script remembers each child's parent for the restack.
 
-Know what "ready" covers: not a draft, not stacked, merges cleanly into its base, no failing check. It doesn't cover approval, so check `gh pr view <n> --json reviewDecision` when that matters. It doesn't cover sense either: skim each diff for a change nothing uses yet or a button with nothing behind it. For two PRs that merge cleanly but break together, write a line in `.agents/merge-train/notes.md`, which the plan quotes.
+Know what "ready" covers: not a draft, not stacked, merges cleanly into its base, no failing check. Conflicts are tested only among the PRs in the plan, which are yours by default, so rerun with `--author any` before you say nothing else open conflicts. It doesn't cover approval, so check `gh pr view <n> --json reviewDecision` when that matters. It doesn't cover sense either: skim each diff for a change nothing uses yet or a button with nothing behind it. For two PRs that merge cleanly but break together, write a line in `.agents/merge-train/notes.md`, which the plan quotes.
 
 ## Carry a fix up a stack
 
@@ -41,13 +41,13 @@ Exit 1 says why it stopped. On a conflict it prints the merge to do by hand in a
 
 ## Restack after a parent squash-merges
 
-Check that it's needed. If `git merge-tree --write-tree <base> <child>` is clean, retargeting the child and merging the base into it gives the right diff with an ordinary push. Restack when that conflicts, or when the project wants a linear history.
+Check that it's needed. If `git merge-tree --write-tree <base> <child>` is clean, retargeting the child and merging the base into it gives the right diff with an ordinary push. Restack when that conflicts, when the parent was force-pushed after the child branched (a merge brings back what it dropped), or when the project wants a linear history.
 
 ```sh
 node <this skill's folder>/scripts/restack.mjs <child pr>
 ```
 
-It runs nothing. It lists the commits the child keeps and prints the commands, ending in a push pinned to the child's current head. Get the OK, then run them in order. Stop before the push if the log shows a commit the script didn't list, or if verify fails.
+It runs nothing. It lists the commits the child keeps, any it leaves out because the parent dropped them, and the commands, ending in a push pinned to the child's current head. Get the OK, then run them in order. Stop before the push if the log shows a commit the script didn't list, or if verify fails.
 
 Resolve a conflict file by file. Here "ours" is the branch you're moving onto. PRs stacked on the child need the same move afterwards, each with its own OK.
 
