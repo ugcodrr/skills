@@ -35,7 +35,7 @@ Method, judge, budget and cleanup: the design-hillclimb skill's `references/full
 
 ## Conflicts to keep in mind
 
-- **Open PRs** that edit these files: <from `gh pr list --state open --json number,title,files` at the start>. Prefer edits that don't overlap their hunks. Where one has to, name the PR in the ledger row and the PR description.
+- **Open PRs** that edit these files: <from `gh pr list --state open --limit 200 --json number,title,files` at the start>. Prefer edits that don't overlap their hunks. Where one has to, name the PR in the ledger row and the PR description.
 - **Other threads** editing shared components at the same time: <who, or "none">.
 
 ## Rules

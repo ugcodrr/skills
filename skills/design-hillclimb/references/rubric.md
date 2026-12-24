@@ -25,7 +25,7 @@ Taste decisions that no gate or score settles. The owner makes them. Record each
 - **Every box says what it holds.** A box whose content doesn't explain itself gets a title.
 - **Height ceiling.** A change that makes a screen much taller (40% unless the settings name another figure), or pushes it past the project's maximum height, is an option, not a keep. The owner decides each case.
 - **Hierarchy over a tidy last row.** A headline or overall cell stays apart from its siblings, even if that leaves one item alone in the last row.
-- **Color roles stay.** A semantic color that reads poorly on a busy background is registered under R7, not recolored.
+- **Color roles stay.** In an image, a semantic color that reads poorly on a busy background is registered under R7, not recolored. On a page, low-contrast text is a defect to fix, unless the owner approved that color.
 - **Minimum text sizes stay.** Never shrink text below the project's minimum to buy density.
 
 ## Targets and their status
