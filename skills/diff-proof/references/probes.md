@@ -7,7 +7,7 @@ Read this when `.agents/diff-proof.json` doesn't exist, or when a probe needs ad
 | Field | What it does |
 |---|---|
 | `setup` | Runs in a worktree the script creates, and again whenever that worktree moves to another commit (`npm ci`, `uv sync`, `go mod download`) |
-| `build` | Runs on both sides before the probes, unless `--no-build` |
+| `build` | Runs on both sides before the probes, unless `--no-build`, which still builds a worktree the script created if it was last built at another commit |
 | `inputs` | A folder both sides read, taken from the head (or an absolute path), so a branch that edits fixtures doesn't compare different inputs |
 | `env` | Extra environment for setup, build and probes. It can override the defaults below |
 | `probes` | Each has a `name`, a `run` command (run by the shell from the checkout root) and a `kind` |
@@ -27,7 +27,7 @@ Probe kinds:
 - When the branch changes how a derived input is built (a lookup table, a generated fixture), don't share a frozen copy: both sides would read the same one and report "identical". Have each side's probe build it from the raw inputs, and add a probe that compares the built copies.
 - Sample a big corpus (every 20th item). A full corpus runs twice and holds both sides' output.
 - Make `build` start clean (`rm -rf dist && ...`). A reused worktree keeps the last commit's output, and many compilers never delete output whose source is gone.
-- The exit code counts as output. A probe that exits nonzero on both sides is still compared, with a note. A `timing` probe that exits nonzero fails the run.
+- The exit code counts as output. A probe that exits nonzero on both sides is still compared, with a note, unless a `text` probe printed nothing on both or a signal killed both. A `timing` probe that exits nonzero fails the run.
 
 ## Freeze what you can
 
