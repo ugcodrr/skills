@@ -28,7 +28,7 @@ The script sees status, not meaning. Before you call a PR ready or waiting, read
 Without thread tools, skip this. The worktrees stand in for threads.
 
 1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`, paging with `cursor`. Leave out snoozed threads and this one.
-2. Threads that are running, queued or waiting on another thread or a background task go under Waiting without a read.
+2. Threads that are running, queued or waiting on another thread or a background task go under Waiting without a read. A row with `waitingForInput: true` needs the user, whatever its status.
 3. Read the last reply of each other thread (`t3_thread_read`, `limit: 2`, `maxCharsPerItem: 3000`). It needs the user if it asks something, lists items for them, or failed partway. It's Quiet if it says the work is done and its PRs are merged. With more than about 30 threads, read those updated since the user left (or in the last 24 hours) and count the rest as "not read", never as Quiet.
 4. Match each thread's `pullRequests` to the script's PR lines, so a PR shows once, under its thread.
 
