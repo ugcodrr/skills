@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 // Checks agent skills against docs/STYLE.md: frontmatter, description length and triggers, body length,
 // links to files that don't exist, TODOs, private names and paths, British spelling and filler. Also the
-// repo's README and marketplace.json: skills they leave out, skills they list that don't exist, and
-// anything from personal/, which stays private.
+// repo's README and marketplace.json: skills they leave out, and skills they list that don't exist.
 // Read-only. Prints `LEVEL  file:line  message`; exits 1 on any ERROR, 2 when it couldn't check, 0 otherwise.
 //
 //   node skill-lint.mjs                     every skill under ./skills (or ./ if it is one)
 //   node skill-lint.mjs skills/settle ...   just these skill folders, or folders of skills
 //   node skill-lint.mjs --deny 'acme|my-name' ...      extra private patterns (regex, case-insensitive)
 //
-// Extra deny patterns also come from `.agents/skill-lint.json` in the current directory:
+// Extra deny patterns also come from `.agents/skill-lint.json` in the current directory or the main checkout:
 //   { "deny": ["my-name", "my-employer"] }
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 
 // Exit 1 means findings, so a bad flag or settings file must not end that way
@@ -30,14 +30,13 @@ const MAX_DESCRIPTION = 1024;
 const SOFT_DESCRIPTION = 500;
 const MAX_BODY_LINES = 150;
 
-const configPath = join(".agents", "skill-lint.json");
-const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : {};
-const denyPatterns = [
-  String.raw`/Users/[a-z]`,
-  String.raw`/home/[a-z]`,
-  ...(config.deny ?? []),
-  ...options.deny,
-].map((pattern) => new RegExp(pattern, "i"));
+// The deny list stays out of git, so a worktree finds it only in the main checkout
+const commonDir = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).stdout?.trim();
+const configPath = [".", ...(commonDir ? [dirname(commonDir)] : [])].map((folder) => join(folder, ".agents", "skill-lint.json")).find((path) => existsSync(path));
+const config = configPath ? JSON.parse(readFileSync(configPath, "utf8")) : {};
+// A home path, but not a URL or an API route such as example.com/home/page or /users/me
+const HOME_PATH = /(?<![\w.-])\/(?:Users|home)\/[A-Za-z]/;
+const denyPatterns = [HOME_PATH, ...[...(config.deny ?? []), ...options.deny].map((pattern) => new RegExp(pattern, "i"))];
 
 const BRITISH = {
   colour: "color",
@@ -95,7 +94,8 @@ lintListings();
 for (const { level, where, message } of findings) console.log(`${level.padEnd(5)}  ${where}  ${message}`);
 const errors = findings.filter((finding) => finding.level === "ERROR").length;
 const warnings = findings.length - errors;
-console.log(`\n${skills.length} skill(s), ${errors} error(s), ${warnings} warning(s)`);
+console.log(`\ndeny list: ${configPath ?? "none, so only home paths count as private"}`);
+console.log(`${skills.length} skill(s), ${errors} error(s), ${warnings} warning(s)`);
 process.exit(errors ? 1 : 0);
 
 function findSkills(dir) {
@@ -148,13 +148,15 @@ function lintSkill(dir) {
 
   const bodyLines = lines.length - bodyStart;
   if (bodyLines > MAX_BODY_LINES)
-    report("WARN", file, bodyStart, `body is ${bodyLines} lines, STYLE.md says under about ${MAX_BODY_LINES}; move detail to references/`);
+    report("WARN", file, bodyStart, `body is ${bodyLines} lines, aim for under about ${MAX_BODY_LINES}; move detail to references/`);
 
   for (const textFile of listFiles(dir).filter((path) => /\.(md|mjs|js|ts|sh|py|json)$/.test(path))) {
     lintText(textFile, textFile === file ? bodyStart : 0, dir);
   }
 
-  if (dirname(dir) === join(repoRoot ?? "", "personal")) return;
+  // A project's own .claude/skills aren't published, so nothing has to list them
+  const isHidden = repoRoot && relative(repoRoot, dir).split(sep).some((part) => part.startsWith("."));
+  if (basename(dirname(dir)) !== "skills" || isHidden) return;
   if (readme && !readme.includes(`skills/${folder}/`)) report("WARN", file, 0, "no row in README.md's skills table");
   if (marketplace) {
     const listed = marketplace.plugins?.some((plugin) =>
@@ -164,16 +166,15 @@ function lintSkill(dir) {
   }
 }
 
-/** Rows and plugin entries that outlived their skill, or that would publish a personal one */
+/** Rows and plugin entries that outlived their skill */
 function lintListings() {
   const listings = [
-    ["README.md", [...(readme ?? "").matchAll(/\]\(((?:skills|personal)\/[^)#\s]+)\)/g)].map(([, path]) => path)],
+    ["README.md", [...(readme ?? "").matchAll(/\]\((skills\/[^)#\s]+)(?:#[^)\s]*)?\)/g)].map(([, path]) => path)],
     [join(".claude-plugin", "marketplace.json"), (marketplace?.plugins ?? []).flatMap((plugin) => plugin.skills ?? []).map((path) => join(path, "SKILL.md"))],
   ];
   for (const [name, paths] of listings) {
     for (const path of paths) {
-      if (path.startsWith("personal/")) report("ERROR", join(repoRoot, name), 0, `lists ${path}; personal/ stays private`);
-      else if (!existsSync(join(repoRoot, path))) report("ERROR", join(repoRoot, name), 0, `lists ${path}, which doesn't exist`);
+      if (!existsSync(join(repoRoot, path))) report("ERROR", join(repoRoot, name), 0, `lists ${path}, which doesn't exist`);
     }
   }
 }
@@ -203,7 +204,7 @@ function lintText(file, firstLine, skillDir) {
     }
     if (index < firstLine && file.endsWith("SKILL.md")) return;
     if (!isMarkdown) return;
-    if (prose.includes("—")) report("WARN", file, at, "em dash; STYLE.md asks for plain sentences");
+    if (prose.includes("—")) report("WARN", file, at, "em dash; use a comma, colon or period");
     if (FILLER.test(prose)) report("WARN", file, at, `filler: "${prose.match(FILLER)[0]}"`);
     for (const target of linkedPaths(line)) {
       if (!existsSync(join(skillDir, target)) && !existsSync(join(dirname(file), target)))
@@ -214,7 +215,7 @@ function lintText(file, firstLine, skillDir) {
 
 function linkedPaths(line) {
   const paths = new Set();
-  for (const [, target] of line.matchAll(/\]\(([^)#\s]+)\)/g)) {
+  for (const [, target] of line.matchAll(/\]\(([^)#\s]+)(?:#[^)\s]*)?\)/g)) {
     if (!/^[a-z][a-z0-9+.-]*:/i.test(target) && !target.startsWith("/") && !target.startsWith("~")) paths.add(target);
   }
   for (const [, target] of line.matchAll(/`((?:references|scripts|assets|hooks)\/[^`\s*<>]+)`/g)) paths.add(target);
