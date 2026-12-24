@@ -33,8 +33,10 @@ window.__gridlines = function (opts = {}) {
 
   const clear = (c) => !c || /rgba\(0, 0, 0, 0\)|transparent/.test(c);
   const shown = (el) => {
-    const cs = getComputedStyle(el);
-    return cs.visibility !== "hidden" && parseFloat(cs.opacity) > 0;
+    // checkVisibility calls a display:contents element hidden, though its text shows
+    let boxed = el;
+    while (getComputedStyle(boxed).display === "contents") boxed = boxed.parentElement;
+    return getComputedStyle(el).visibility !== "hidden" && boxed.checkVisibility({ opacityProperty: true });
   };
   const skip = (el) =>
     el.closest('[aria-hidden="true"], .sr-only, [data-gridline], canvas');
@@ -97,7 +99,8 @@ window.__gridlines = function (opts = {}) {
     }
 
     c.querySelectorAll("svg, img, input, [role='checkbox'], [role='switch']").forEach((el) => {
-      if (skip(el) || !shown(el) || el.parentElement?.closest("svg")) return;
+      // Icon libraries set aria-hidden on the icon itself, which a reader still sees
+      if (skip(el.parentElement) || !shown(el) || el.parentElement.closest("svg")) return;
       const r = el.getBoundingClientRect();
       if (r.width < 6 || r.width > 64 || r.height > 64) return;
       const box = boxOf(el.parentElement, c, cr);
