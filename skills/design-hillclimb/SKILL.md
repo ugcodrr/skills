@@ -28,7 +28,7 @@ Capture the screen as it is now, with real or seeded data, at the sizes people s
 ## Quick pass
 
 1. Look at the captures and list the defects worst first, each with the rubric criterion it fails and where it is. Decorating isn't fixing: every change answers a defect someone can point at.
-   Text under 4.5:1 contrast, a page that scrolls sideways and a phone that shows a shrunken desktop page are defects, so fix them now. They aren't taste calls, even if the fix needs a darker gray or a narrower layout.
+   Text under 4.5:1 contrast (3:1 for large text), a page that scrolls sideways and a phone that shows a shrunken desktop page are defects, so fix them now. They aren't taste calls, even if the fix needs a darker gray or a narrower layout.
 2. Fix them one at a time, inside the screen itself where possible, with the project's own tokens and components. Change reading order in the markup, never with CSS `order`, which moves the screen but not the focus order.
 3. Capture the same states again, plus a width between the two, about 1024. Measure what you claim: contrast from the computed colors, sideways scroll from `scrollWidth`. Check each fix on its own region, then look over the whole screen for what it made worse. A fix that costs something elsewhere is an option, not a keep.
 4. Show before and after together, then report. Taste calls go in the same message as options, recommendation first.

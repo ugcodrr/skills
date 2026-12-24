@@ -13,7 +13,7 @@ Answer which worktrees, branches and leftover refs can go, with one command per 
 node <this skill's folder>/scripts/sweep.mjs --all
 ```
 
-It works from any checkout of the repo and deletes nothing. Each group shows its delete command and a row per item with the reason. Without `--all` it prints only the groups. It exits 1 when something can go, 0 when nothing can, 2 when it couldn't check.
+It works from any checkout of the repo and deletes nothing. Each group shows its delete command and a row per item with the reason, except "Other refs", which other tools own and which get only a count. Without `--all` it prints only the groups. It exits 1 when something can go, 0 when nothing can, 2 when it couldn't check.
 
 Notes under the header say what could be wrong with the picture, such as a remote it couldn't reach. Do what they suggest (usually `git fetch --all`) and rerun before you trust the groups. If a problem remains, say so in the report.
 
@@ -29,7 +29,7 @@ Settings are optional, in `.agents/worktree-sweep.json` (see `references/worktre
 
 ## 2. Check who's using each worktree
 
-The script can't see whether another agent is working in a worktree. In T3 Code, list the unsettled threads (`t3_thread_list`) and their worktrees (`t3_worktree_list` with each `threadId`), and hold back any that's in use. Elsewhere, treat worktrees in a host's own folder (`.claude/worktrees/`, `~/.codex/worktrees/`) as possibly in use unless they're merged or the user says the session is done.
+The script can't see whether another agent is working in a worktree. In T3 Code, list the unsettled threads (`t3_thread_list`) and their worktrees (`t3_worktree_list` with each `threadId` and `limit: 1`: the ref marked `current` is that thread's, and the others belong to the whole repo), and hold back any that's in use. Elsewhere, treat worktrees in a host's own folder (`.claude/worktrees/`, `~/.codex/worktrees/`) as possibly in use unless they're merged or the user says the session is done.
 
 ## 3. Report, then ask once
 

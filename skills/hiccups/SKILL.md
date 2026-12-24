@@ -14,7 +14,7 @@ node <this skill's folder>/scripts/hiccups.mjs next-id             # it isn't: t
 node <this skill's folder>/scripts/hiccups.mjs list [--all]        # open entries, ranked
 ```
 
-Each entry is its own file, so threads never overwrite each other. They live in `.agents/hiccups/entries/` in the repo's main checkout, or in the folder `~/.agents/hiccups.json` names (see `references/hiccups.json`) for one log across projects. If the project tracks that folder in git, commit an entry by its path alone. Otherwise leave it untracked.
+Each entry is its own file, so threads never overwrite each other. They live in `.agents/hiccups/entries/` in the repo's main checkout, or in the folder `~/.agents/hiccups.json` names (see `references/hiccups.json`) for one log across projects. If the project tracks that folder in git, commit an entry by its path alone. Otherwise keep it out of git with a `.gitignore` of `*` inside `.agents/hiccups/`. If the host blocks a write outside your worktree, put the entry in your reply.
 
 ## Log one
 

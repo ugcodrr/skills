@@ -8,7 +8,7 @@
 //   --base      a ref or a checkout. Default: the head's merge-base with the default branch.
 //   --head      a ref or a checkout. Default: the checkout you run it from, uncommitted changes included.
 //   --probes    run only these probes, by name
-//   --no-build  both sides are already built
+//   --no-build  skip the build, except in a worktree this script made that was last built at another commit
 //   --out       where outputs and report.md go. Default: <tmp>/diff-proof/<repo>/<head>-vs-<base>
 //
 // A ref gets its own detached worktree under ~/.cache/diff-proof/<repo>-<id>/ (or $XDG_CACHE_HOME),
@@ -31,6 +31,10 @@ const TEXT_DIFF_LINES = 60;
 const LIST_CAP = 20;
 const PATHS_PER_ITEM = 5;
 const VISIBLE_DELTA = 16;
+const MAX_WRITTEN_ZEROS = 30;
+// Starts with a control character, so no ordinary string in a probe's output matches it
+const EXACT_MARK = "\u0000number:";
+const MARKED_NUMBER = /"\\u0000number:([^"]+)"/g;
 
 const stop = (message) => {
   console.error(`diff-proof: ${message}`);
@@ -60,7 +64,10 @@ const short = (commit) => (commit ? commit.slice(0, 9) : "dir");
 const dirty = (dir, untracked = false) => Boolean(tryGit(dir, "status", "--porcelain", `--untracked-files=${untracked ? "normal" : "no"}`));
 
 const repo = tryGit(process.cwd(), "rev-parse", "--show-toplevel");
-const configPath = join(repo ?? process.cwd(), ".agents", "diff-proof.json");
+const commonDir = repo && git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
+// An uncommitted settings file lives only in the main checkout, so a linked worktree falls back to it
+const configPaths = [repo ?? process.cwd(), ...(repo ? [dirname(commonDir)] : [])].map((dir) => join(dir, ".agents", "diff-proof.json"));
+const configPath = configPaths.find((path) => existsSync(path)) ?? configPaths[0];
 if (!existsSync(configPath)) stop(`no ${configPath}; copy references/diff-proof.json from this skill and fill it in`);
 const config = JSON.parse(readFileSync(configPath, "utf8"));
 const wanted = opts.probes?.split(",");
@@ -76,8 +83,10 @@ const headIsDir = opts.head ? isDir(opts.head) : Boolean(repo);
 const baseIsDir = opts.base !== undefined && isDir(opts.base);
 if (!repo && !(headIsDir && baseIsDir)) stop("run it from a git checkout, or pass two directories as --base and --head");
 
-if (repo && tryGit(repo, "remote", "get-url", "origin")) {
-  spawnSync("git", ["-C", repo, "fetch", "--quiet", "origin"], { stdio: "ignore", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+// In a clone of a fork, origin is the fork and upstream the original
+const remotes = repo ? ["upstream", "origin"].filter((name) => tryGit(repo, "remote", "get-url", name)) : [];
+if (remotes.length > 0) {
+  spawnSync("git", ["-C", repo, "fetch", "--quiet", "--multiple", "--jobs=2", ...remotes], { stdio: "ignore", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 }
 
 const headDirGiven = headIsDir ? resolve(opts.head ?? repo) : undefined;
@@ -89,15 +98,15 @@ let baseCommit;
 if (baseIsDir) baseCommit = tryGit(opts.base, "rev-parse", "HEAD");
 else if (opts.base) baseCommit = git(repo, "rev-parse", "--verify", `${opts.base}^{commit}`);
 else {
-  const main = defaultBranch(repo);
-  baseCommit = git(repo, "merge-base", headCommit, main);
-  baseLabel = `merge-base with ${main}`;
+  const mains = defaultBranches();
+  // Given both mains, git picks the later merge-base, so a fork whose main is behind or ahead doesn't add others' commits
+  baseCommit = git(repo, "merge-base", headCommit, ...mains);
+  baseLabel = `merge-base with ${mains.find((ref) => tryGit(repo, "merge-base", "--is-ancestor", baseCommit, ref) !== undefined)}`;
 }
 
 const headDirty = headDirGiven ? dirty(headDirGiven, true) : false;
 if (!baseIsDir && baseCommit === headCommit && !headDirty) stop(`base and head are the same commit (${short(headCommit)}) with no uncommitted changes`);
 
-const commonDir = repo && git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
 const repoName = basename(commonDir ? dirname(commonDir) : headDirGiven);
 const cache = commonDir && join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "diff-proof", `${repoName}-${hash(commonDir)}`);
 const out = resolve(opts.out ?? join(tmpdir(), "diff-proof", repoName, `${short(headCommit)}-vs-${short(baseCommit)}`));
@@ -125,14 +134,9 @@ for (const [side, dir] of sides) {
   if (side === "base" && baseIsDir && dirty(dir)) console.warn(`diff-proof: ${dir} has uncommitted changes, which the base side includes`);
 }
 
-if (config.build && !opts["no-build"]) {
-  for (const [side, dir] of sides) {
-    console.error(`diff-proof: building ${side} (${dir})`);
-    rmSync(join(out, `build-${side}.log`), { force: true });
-    if (shell(config.build, dir, join(out, `build-${side}.log`), { DIFF_PROOF_SIDE: side }).status !== 0) {
-      stop(`${side} build failed, see ${join(out, `build-${side}.log`)}`);
-    }
-  }
+if (config.build) {
+  build("base", baseDir, baseIsDir ? undefined : baseCommit);
+  build("head", headDir, headDirGiven ? undefined : headCommit);
 }
 
 const describe = (commit, dir, label, isDirty) =>
@@ -170,13 +174,16 @@ writeFileSync(join(out, "report.md"), `${report.join("\n")}\n`);
 console.log(`${report.join("\n")}\nreport: ${join(out, "report.md")}`);
 process.exit(tally.failed ? 2 : tally.differs ? 1 : 0);
 
-function defaultBranch(dir) {
-  const remoteHead = tryGit(dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
-  if (remoteHead) return remoteHead;
-  for (const ref of ["origin/main", "origin/master", "main", "master"]) {
-    if (tryGit(dir, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`)) return ref;
-  }
-  stop("couldn't find the default branch; pass --base");
+/** Each remote's default branch, or the local one when no remote has any */
+function defaultBranches() {
+  const firstExisting = (refs) => refs.find((ref) => ref && tryGit(repo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`));
+  const found = remotes.map((remote) => {
+    // git remote add sets no HEAD for upstream, so it takes the branch name origin's points at
+    const heads = [remote, "origin"].map((name) => tryGit(repo, "symbolic-ref", "--quiet", "--short", `refs/remotes/${name}/HEAD`)?.replace(/^[^/]+/, remote));
+    return firstExisting([...heads, `${remote}/main`, `${remote}/master`]);
+  });
+  const refs = found.some(Boolean) ? found.filter(Boolean) : [firstExisting(["main", "master"])];
+  return refs[0] ? refs : stop("couldn't find the default branch; pass --base");
 }
 
 function hash(text) {
@@ -217,8 +224,8 @@ function prepareWorktree(side, commit) {
   const marker = join(cache, `${side}.setup`);
   if (!existsSync(dir)) {
     console.error(`diff-proof: creating the ${side} worktree at ${dir}`);
-    // Left over from a worktree someone removed, it would skip setup in the new one
-    rmSync(marker, { force: true });
+    // Left over from a worktree someone removed, they would skip setup and the build in the new one
+    for (const stale of [marker, buildMarker(side)]) rmSync(stale, { force: true });
     // --force: git refuses a path it still has registered after someone deleted the folder by hand
     git(repo, "worktree", "add", "--force", "--quiet", "--detach", dir, commit);
   } else {
@@ -238,6 +245,28 @@ function prepareWorktree(side, commit) {
   }
   writeFileSync(marker, commit);
   return dir;
+}
+
+/** Holds the commit a side's managed worktree was last built at */
+function buildMarker(side) {
+  return join(cache, `${side}.build`);
+}
+
+/**
+ * Builds one side. `commit` is set for a managed worktree: every branch shares one per side, so --no-build
+ * skips it only when its build is this commit's
+ */
+function build(side, dir, commit) {
+  const marker = commit && buildMarker(side);
+  const built = marker && existsSync(marker) ? readFileSync(marker, "utf8") : undefined;
+  if (opts["no-build"] && built === commit) return;
+  const reason = built ? `was last built at ${short(built)}` : "has no finished build on record";
+  console.error(`diff-proof: building ${side}${opts["no-build"] ? ` despite --no-build: its worktree ${reason}` : ""} (${dir})`);
+  if (marker) rmSync(marker, { force: true });
+  const log = join(out, `build-${side}.log`);
+  rmSync(log, { force: true });
+  if (shell(config.build, dir, log, { DIFF_PROOF_SIDE: side }).status !== 0) stop(`${side} build failed, see ${log}`);
+  if (marker) writeFileSync(marker, commit);
 }
 
 function shell(command, cwd, logFile, env = {}, stdoutFile = logFile) {
@@ -282,6 +311,11 @@ function exitText(run) {
   return run.signal ? `killed by ${run.signal}` : `exit ${run.status}`;
 }
 
+/** A shell reports a child killed by signal n as 128 + n, and signals stop at 64, so exit 255 isn't one */
+function isSignalExit(status) {
+  return status > 128 && status <= 128 + 64;
+}
+
 function outputProbe(probe, dir) {
   const [base, head] = sides.map(([side, checkout]) => runSide(probe, dir, side, checkout));
   const lines = [];
@@ -292,11 +326,15 @@ function outputProbe(probe, dir) {
   // The shell's own codes for a command it couldn't run or find: nothing was compared
   const notRun = [base, head].find((run) => [126, 127].includes(run.status));
   if (notRun) return { status: "failed", lines: [`The command didn't run (${exitText(notRun)}). stderr: ${tail(notRun.stderrFile)}`] };
+  const kind = probe.kind ?? "text";
+  const isSilent = kind === "text" && [base, head].every((run) => run.status !== 0 && statSync(run.stdoutFile).size === 0);
+  if (isSilent || [base, head].every((run) => isSignalExit(run.status))) {
+    return { status: "failed", lines: [`Both sides failed${isSilent ? " with no output" : ""} (base ${exitText(base)}, head ${exitText(head)}), so nothing was compared. stderr: ${tail(head.stderrFile)}`] };
+  }
   const exitChanged = base.status !== head.status;
   if (exitChanged) lines.push(`Exit code ${base.status} → ${head.status}. head stderr: ${tail(head.stderrFile)}`);
   else if (base.status !== 0) lines.push(`Both sides exited ${base.status}; compared anyway. stderr: ${tail(head.stderrFile)}`);
 
-  const kind = probe.kind ?? "text";
   const compared = kind === "json" ? compareJson(base, head) : kind === "files" ? compareFiles(base.files, head.files) : compareText(base.stdoutFile, head.stdoutFile);
   if (compared.failed) return { status: "failed", lines: [...lines, ...compared.lines] };
   const differs = exitChanged || !compared.identical;
@@ -321,11 +359,37 @@ function countLines(file) {
   return text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
 }
 
+/** A number literal's exact value in one spelling, so 1e2, 100 and 100.0 match. "Infinity" stays as it is */
+function exactDecimal(literal) {
+  const match = literal.match(/^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i);
+  if (!match) return literal;
+  const [, sign, whole, fraction = "", exponent = "0"] = match;
+  const digits = `${whole}${fraction}`.replace(/^0+/, "");
+  const significant = digits.replace(/0+$/, "");
+  if (!significant) return "0";
+  const power = Number(exponent) - fraction.length + digits.length - significant.length;
+  return `${sign}${significant}${power >= 0 && power <= MAX_WRITTEN_ZEROS ? "0".repeat(power) : `e${power}`}`;
+}
+
+/** JSON.parse, except that a number a double would round becomes a string of EXACT_MARK and its exact value */
+function parseJson(text) {
+  const parsed = JSON.parse(text);
+  // [^"\\]+ and not [^"\\], which overflows the stack on a string of 50 MB
+  const exact = text.replace(/"(?:[^"\\]+|\\.)*"|-?\d[\d.e+-]*/gi, (token) => {
+    if (token.startsWith('"')) return token;
+    const rounded = String(Number(token));
+    if (rounded === token) return token;
+    const value = exactDecimal(token);
+    return value === exactDecimal(rounded) ? token : JSON.stringify(`${EXACT_MARK}${value}`);
+  });
+  return exact === text ? parsed : JSON.parse(exact);
+}
+
 function compareJson(base, head) {
   const parsed = [];
   for (const [side, run] of [["base", base], ["head", head]]) {
     try {
-      parsed.push(JSON.parse(readFileSync(run.stdoutFile, "utf8")));
+      parsed.push(parseJson(readFileSync(run.stdoutFile, "utf8")));
     } catch (error) {
       return { failed: true, lines: [`${side} stdout isn't JSON (${error.message}). stderr: ${tail(run.stderrFile)}`] };
     }
@@ -348,7 +412,7 @@ function leafChanges(a, b, path = "", found = []) {
 }
 
 function brief(value) {
-  const text = value === undefined ? "(none)" : JSON.stringify(value);
+  const text = value === undefined ? "(none)" : JSON.stringify(value).replace(MARKED_NUMBER, "$1");
   return text.length > 60 ? `${text.slice(0, 57)}...` : text;
 }
 
@@ -425,7 +489,7 @@ function describeFileChange(file, x, y, xPath, yPath) {
   if (file.endsWith(".png")) return describePng(x, y);
   if (file.endsWith(".json")) {
     try {
-      const changes = leafChanges(JSON.parse(x.toString("utf8")), JSON.parse(y.toString("utf8")));
+      const changes = leafChanges(parseJson(x.toString("utf8")), parseJson(y.toString("utf8")));
       if (changes.length === 0) return "same JSON, different bytes (formatting or key order)";
       const first = changes.slice(0, 3).map(([path, a, b]) => `\`${path || "(whole)"}\` ${brief(a)} → ${brief(b)}`);
       return `${changes.length} paths differ: ${first.join("; ")}`;

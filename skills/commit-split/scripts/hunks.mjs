@@ -4,7 +4,7 @@
 // the index: the working tree is never touched.
 //
 //   node hunks.mjs [list] [-- <path>...]   every change not yet staged, grouped by file
-//   node hunks.mjs stage <id|path>...      stage these hunks (git apply --cached), or whole files and folders (git add)
+//   node hunks.mjs stage <id|path>...      stage these hunks, or whole files and folders (git add)
 //
 // Run it from the repo root. Text hunks have no context lines (git diff -U0), so each run of changed
 // lines is its own hunk. An id hashes the file and the changed lines, so it stays the same while other
@@ -19,7 +19,7 @@ const fail = (message) => {
   console.error(`hunks: ${message}`);
   process.exit(2);
 };
-// latin1 keeps every byte as one char, so patches round-trip exactly whatever the files' encoding
+// latin1 keeps every byte as one char, so file contents round-trip exactly whatever the files' encoding
 const git = (args, input) => {
   const result = spawnSync("git", args, { encoding: "latin1", input, maxBuffer: 1 << 30 });
   if (result.status !== 0) fail(`git ${args.filter((arg) => !arg.startsWith("-")).slice(0, 2).join(" ")} failed: ${(result.stderr || result.error?.message || "").trim()}`);
@@ -37,7 +37,7 @@ if (flag) fail(`unknown option ${flag}`);
 if (git(["ls-files", "-u"]).trim()) fail("the index has unmerged paths; finish the merge or rebase first");
 if (spawnSync("git", ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).status === 0) fail("a merge is in progress; commit it first");
 
-const DIFF = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--inter-hunk-context=0", "--ignore-submodules=dirty"];
+const DIFF = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--inter-hunk-context=0", "--ignore-submodules=dirty", "--submodule=short", "--full-index"];
 
 function collect(pathspec) {
   const files = [];
@@ -94,6 +94,24 @@ function parsePath(line) {
   }
 }
 
+// Goes by line number, because `git apply` without context lines can match a repeated line elsewhere
+function applyHunks(content, hunks) {
+  const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let result = "";
+  let next = 0;
+  for (const { oldStart, oldCount, body } of hunks) {
+    // A hunk that only adds goes after line oldStart
+    const start = oldCount === 0 ? oldStart : oldStart - 1;
+    result += lines.slice(next, start).join("");
+    body.forEach((line, i) => {
+      const noNewline = body[i + 1]?.startsWith("\\");
+      if (line.startsWith("+")) result += line.slice(1) + (noNewline ? "" : "\n");
+    });
+    next = start + oldCount;
+  }
+  return result + lines.slice(next).join("");
+}
+
 function describeUntracked(path) {
   const stat = lstatSync(path);
   if (stat.isSymbolicLink()) return "new symlink, whole file";
@@ -145,19 +163,18 @@ for (const arg of rest) {
   } else fail(`${arg} matches no unstaged hunk or changed file; run list again for current ids`);
 }
 
-const patch = [];
+let entries = "";
 for (const [file, items] of picked) {
   if (wholePaths.has(file.path)) continue;
-  patch.push(...file.header);
-  let delta = 0;
-  for (const { hunk } of file.items.filter((item) => items.includes(item))) {
-    // New-side starts shift with the hunks left out; zero-length sides count from the line before
-    const start = hunk.oldCount === 0 ? hunk.oldStart + delta + 1 : hunk.newCount === 0 ? hunk.oldStart + delta - 1 : hunk.oldStart + delta;
-    patch.push(`@@ -${hunk.oldStart},${hunk.oldCount} +${start},${hunk.newCount} @@`, ...hunk.body);
-    delta += hunk.newCount - hunk.oldCount;
-  }
+  // `index <old>..<new> <mode>`, where a mode change moves the mode to its own lines
+  const [, blobs, sameMode] = file.header.find((line) => line.startsWith("index ")).split(" ");
+  const mode = sameMode ?? file.header.find((line) => line.startsWith("new mode")).slice(9);
+  const chosen = file.items.filter((item) => items.includes(item)).map((item) => item.hunk);
+  const content = applyHunks(git(["cat-file", "blob", blobs.split("..")[0]]), chosen);
+  const blob = git(["hash-object", "-w", "--stdin"], Buffer.from(content, "latin1")).trim();
+  entries += `${mode} ${blob}\t${parsePath(file.header[0])}\0`;
 }
-if (patch.length) git(["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"], Buffer.from(`${patch.join("\n")}\n`, "latin1"));
+if (entries) git(["update-index", "-z", "--index-info"], Buffer.from(entries, "latin1"));
 // Literal, so a path like [id].ts isn't read as a pattern that also stages i.ts
 if (wholePaths.size) git(["--literal-pathspecs", "add", "-A", "--", ...wholePaths]);
 

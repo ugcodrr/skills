@@ -8,7 +8,7 @@
 // switch a tab or sign in before measuring.
 //
 // Optional environment:
-//   CHROMIUM_PATH  use an existing Chromium build instead of Playwright's
+//   CHROMIUM_PATH  use this Chromium build (default: Playwright's, or installed Chrome if it has none)
 //   SCHEME         light | dark (default: no preference)
 //   SETTLE_MS      wait after load before measuring (default 3000)
 //   CONTAINERS     CSS selectors to measure instead of the defaults
@@ -40,11 +40,22 @@ try {
 }
 const here = dirname(fileURLToPath(import.meta.url));
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+const browser = process.env.CHROMIUM_PATH
+  ? await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  : await chromium.launch().catch((error) =>
+      chromium.launch({ channel: "chrome" }).catch(() => {
+        throw error;
+      }),
+    );
 const page = await browser.newPage({
   viewport: { width: +width, height: 900 },
   deviceScaleFactor: 2,
   colorScheme: process.env.SCHEME || "no-preference",
+});
+// The last page load counts, since prep.mjs can sign in and leave an error page behind
+let pageStatus;
+page.on("response", (response) => {
+  if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) pageStatus = response.status();
 });
 await page.goto(url, { waitUntil: "domcontentloaded", timeout: 240_000 });
 await page.waitForTimeout(+(process.env.SETTLE_MS || 3000));
@@ -52,7 +63,13 @@ if (prepPath) {
   const prep = (await import(pathToFileURL(resolve(prepPath)).href)).default;
   await prep(page);
 }
-await page.addScriptTag({ content: readFileSync(join(here, "probe.js"), "utf8") });
+if (pageStatus >= 400) {
+  console.error(`audit: ${page.url()} returned HTTP ${pageStatus}, so nothing was measured. If your host answers an app route that way, open the root and click through in prep.mjs`);
+  await browser.close();
+  process.exit(2);
+}
+// Not addScriptTag, which a page's Content-Security-Policy can block
+await page.evaluate(readFileSync(join(here, "probe.js"), "utf8"));
 const result = await page.evaluate(
   (containers) => window.__gridlines({ containers: containers || undefined }),
   process.env.CONTAINERS || "",
@@ -75,8 +92,8 @@ for (const c of result) {
     console.log(`   MISS y${o.y} ${o.edge}: ${o.px}px vs ${o.line}px  ${o.item}`);
 }
 console.log(`\ncapture: ${join(outDir, `${slug}.png`)}`);
-if (result.length === 0) {
-  console.error("no container matched, so nothing was measured: set CONTAINERS to the page's own selectors");
+if (result.every((c) => c.rows.length === 0)) {
+  console.error("no container with visible items matched, so nothing was measured: set CONTAINERS to the page's own selectors");
   process.exit(2);
 }
 process.exit(result.some((c) => c.outliers.length) ? 1 : 0);

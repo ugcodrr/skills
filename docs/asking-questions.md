@@ -1,6 +1,6 @@
 # Better questions from your agent
 
-This used to be a skill. It works better as a few lines in your `AGENTS.md` or `CLAUDE.md`, because an agent asks questions in the middle of other work, when it won't stop to load a skill. Paste this in and change it to suit you.
+These rules work better as a few lines in your `AGENTS.md` or `CLAUDE.md` than as a skill, because an agent asks questions in the middle of other work, when it won't stop to load a skill. Paste this in and change it to suit you.
 
 ```markdown
 ## Asking me questions

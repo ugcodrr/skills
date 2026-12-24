@@ -36,7 +36,7 @@ Threads see only committed work. If one needs a shared change later, commit it o
 Name each branch `<type>/<feature>-<slice>`, and check that `git branch --list '<type>/<feature>-*'` prints nothing yet. Fill `references/thread-prompt.md` once per slice, naming real types, fields and keys. Then launch every thread in the same turn:
 
 - **T3 Code**: one `t3_thread_launch` per slice with `workspaceStrategy: { type: "worktree", baseRef: "<type>/<feature>", branch: "<type>/<feature>-<slice>", startFromOrigin: false }`. With `startFromOrigin: true`, T3 can use origin's copy of the branch and silently drop unpushed base commits.
-- **Claude Code**: one Agent call per slice with `isolation: "worktree"`, made while the integration branch is checked out. The prompt's first step creates the thread's branch.
+- **Claude Code**: one Agent call per slice with `isolation: "worktree"`. Its worktree starts from the remote's default branch, not the branch you're on, unless the `worktree.baseRef` setting is `"head"`. So the prompt's first step creates the thread's branch from the integration branch.
 - **Otherwise**: `git worktree add -b <branch> ../<repo>-<slice> <type>/<feature>`, and give the user one prompt per worktree.
 
 A new worktree has no dependencies or build output. Unless the host runs a setup script, the prompt's first step installs them.
@@ -54,11 +54,11 @@ Send a branch that fails back to its thread with the output. If the thread can't
 
 Merge with `git merge --no-ff <branch>` in dependency order (shared packages, services, UI), biggest first within a layer.
 
-- **Translation or key JSON**: `node <this skill's folder>/scripts/check-json-keys.mjs --resolve --base <base locale file or folder> <files or folders>` keeps both sides' keys. It exits 1 on anything left for you: a key set to two values, a key the base locale lacks, invalid JSON, or a conflict it left marked. Fix those by hand and rerun until it exits 0.
+- **Translation or key JSON**: `node <this skill's folder>/scripts/check-json-keys.mjs --resolve --base <base locale file or folder> <files or folders>` keeps both sides' keys, minus any key one side removed and the other left alone. It exits 1 on anything left for you: a key set to two values, a key the base locale lacks, invalid JSON, a merge base git can't read, or a conflict it left marked. Fix those by hand and rerun until it exits 0.
 - **Lockfiles**: never merge one by hand or take one side, which re-resolves every dependency. npm, pnpm and yarn can read the conflict markers, so rerun the install (`npm install --package-lock-only`, `pnpm install --lockfile-only`, `yarn install`). For others, take the integration branch's copy and rerun the install. Then confirm with the locked mode (`npm ci`, `pnpm install --frozen-lockfile`, `cargo build --locked`).
 - **Any other file**: the split overlapped. Resolve it from both threads' reports, and say so in yours.
 
-Read `git diff`, then commit with `git commit --no-edit --cleanup=strip`, since plain `--no-edit` keeps git's `# Conflicts:` lines.
+Read `git diff`, stage the resolved files with `git add <files>`, then commit with `git commit --no-edit --cleanup=strip`, since plain `--no-edit` keeps git's `# Conflicts:` lines.
 
 ## 5. Verify
 

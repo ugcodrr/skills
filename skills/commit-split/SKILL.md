@@ -59,11 +59,18 @@ In an unattended run, leave those items uncommitted and list them under "Needs y
 
 ## 4. Commit
 
-For each planned commit, in order:
+Chain the whole plan in one command:
 
-1. `node <this skill's folder>/scripts/hunks.mjs stage <id|path>...`, and check that the summary it prints matches the plan. Exit 2 means an id no longer matches: list again.
-2. `git commit -m "<summary>"`, with a second `-m` only for a reason the summary can't carry.
-3. List again. The ids you committed are gone and the rest are unchanged, except that an identical hunk in the same file can get a new id. If a hook failed, rewrote files or swept in other changes, stop and report.
+```sh
+node <this skill's folder>/scripts/hunks.mjs stage <id|path>... && git commit -m "<summary>" &&
+node <this skill's folder>/scripts/hunks.mjs stage <id|path>... && git commit -m "<summary>"
+```
+
+Add a second `-m` only for a reason the summary can't carry. An id that no longer matches exits 2 and stops the chain, so list again and go on from there.
+
+Then list once more and read `git log --stat` for the new commits. Each one should hold what the plan says, and only what you meant to leave should be left. If a hook failed, rewrote files or swept in other changes, stop and report.
+
+Commit one at a time, listing after each, when the same hunk appears twice in a file (the second can get a new id) or a commit hook rewrites files.
 
 ## 5. Report
 

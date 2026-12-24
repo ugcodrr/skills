@@ -9,18 +9,7 @@ Answer one question: is this branch ready to hand back? A script checks what gre
 
 ## Settings
 
-Optional, in `.agents/self-review.json` in the project, over `~/.agents/self-review.json` for rules you want everywhere (project keys win). `references/self-review.example.json` shows every key:
-
-- `verify`: the command that has to pass.
-- `protected`: path globs, gitignore-style, each with an optional `reason`. Touching one is an ERROR.
-- `licenseHeader`: a `pattern` (regex) that new files matching `files` (globs) must carry near the top.
-- `deny`: regexes that must not appear on added lines, each with an optional `message` that says the fix.
-- `americanSpelling`: flag British spellings on added lines and in commit messages.
-- `commentBlockLines`: the longest comment block allowed before a WARN (default 2).
-- `commentDensity`: comment lines per 1,000 non-blank lines over all the code files the branch adds, as `warn` and `error` limits, once those files reach `minLines` (default 300). Count the project's own files to pick the limits.
-- `endOfLineComments`: `false` makes a comment after code on the same line an ERROR. Lint directives (`# noqa`, `//nolint`) are skipped.
-
-Without a file, the `protected`, `licenseHeader`, `deny`, `americanSpelling` and `commentDensity` checks are off and the rest still runs. Commit the file if the team shares the rules.
+Optional, in `.agents/self-review.json` in the project, over `~/.agents/self-review.json` (project keys win). Read `references/settings.md` only to write or change one. Without a file, the checks for protected paths, license headers, denied patterns, American spelling, comment density and end-of-line comments are off.
 
 ## 1. Base
 
@@ -55,7 +44,7 @@ Three fixes need more than the message says:
 - **A secret** (a token-shaped string, a private key, or a file like `.env`, `id_rsa` or `credentials.json`): take it out. If a commit on the branch already holds it, tell the user. Rewriting the branch is their call, and a secret that was ever pushed needs rotating.
 - **Dependency change** (WARN, "needs OK"): keep it only if the user agreed to it, and name it in the report. Otherwise take it out and recommend it, marked "needs OK". The script reads `package.json`, `composer.json`, `pyproject.toml`, `Pipfile`, `requirements*.txt`, `Cargo.toml`, `go.mod` and `Gemfile`. Check any other manifest yourself in step 4.
 
-What it doesn't check: lockfiles, minified files, vendored folders and files marked generated (`linguist-generated` in `.gitattributes`, or an `@generated` or `DO NOT EDIT` header) skip every line check except secrets, conflict markers and deny patterns. In a script (a shebang, or a file under `scripts/` or `bin/`), prints count as real output and the usage comment at the top isn't a long comment block.
+What it doesn't check: lockfiles, minified files, vendored folders and files marked generated (`linguist-generated` in `.gitattributes`, or an `@generated` or `DO NOT EDIT` header) skip every line check except secrets, conflict markers and deny patterns.
 
 ## 4. Judgment pass
 
@@ -75,7 +64,7 @@ Read the whole diff once against the project's own rules (its instructions, styl
 
 ## 5. Loop, then report
 
-Fix, commit, and rerun steps 2 and 3 until three things hold: verify passes, check-diff shows 0 errors, and every WARN is fixed or has a reason. If the same failure survives three attempts, stop and report it as blocked instead of looping.
+Fix, commit if the user or the project allows it, and rerun steps 2 and 3 until three things hold: verify passes, check-diff shows 0 errors, and every WARN is fixed or has a reason. If the same failure survives three attempts, stop and report it as blocked instead of looping.
 
 Then report. Keep it short, and name every kept WARN with its reason. When a lead launched you, this report is your final message:
 

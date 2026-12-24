@@ -122,7 +122,7 @@ if (!opts.push) {
 
 if (done.length > 0 && verify) {
   const temp = scratchWorktree(`stack-up-${repo.replace("/", "-")}-${start}`);
-  if (existsSync(temp)) fail(`${temp} is left from an earlier run. Look at it, remove it with \`git worktree remove --force ${temp}\`, then rerun.`);
+  if (existsSync(temp)) fail(`${temp} is left from an earlier run. Look at it, remove it with \`git worktree remove ${temp}\`, then rerun.`);
   git("worktree", "add", "--quiet", "--detach", temp, done[0].sha);
   for (const { pr, sha } of done) {
     sh("git", ["-C", temp, "checkout", "--quiet", "--force", "--detach", sha]);

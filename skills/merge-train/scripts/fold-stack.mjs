@@ -48,14 +48,13 @@ const fail = (message, code = 1) => {
 
 if (!opts.base || positionals.length === 0) fail("usage: fold-stack.mjs --base <ref> <top branch> | <branch>... [--explicit] [--map <file>] [--apply]", 2);
 
-const sh = (args, { cwd = ".", input, env, allowFail = false } = {}) => {
-  const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 256 << 20, input, env: env && { ...process.env, ...env } });
-  if (result.status !== 0 && !allowFail) fail(`git ${args.slice(0, 4).join(" ")} failed: ${result.stderr.trim()}`, 2);
+const sh = (args, { cwd = ".", input, env, encoding = "utf8", allowFail = false } = {}) => {
+  const result = spawnSync("git", ["-C", cwd, ...args], { encoding, maxBuffer: 256 << 20, input, env: env && { ...process.env, ...env } });
+  if (result.status !== 0 && !allowFail) fail(`git ${args.slice(0, 4).join(" ")} failed: ${String(result.stderr).trim()}`, 2);
   return result;
 };
 const git = (...args) => sh(args).stdout.trim();
 const repo = git("rev-parse", "--show-toplevel");
-const isAncestor = (ancestor, sha) => sh(["merge-base", "--is-ancestor", ancestor, sha], { allowFail: true }).status === 0;
 const short = (sha) => sha.slice(0, 9);
 const describe = (commit) => `${short(commit.sha)} "${commit.subject}"`;
 const FIXUP = /^((fixup|amend)! )+/;
@@ -65,13 +64,13 @@ const tipOf = (name) => sh(["rev-parse", "--verify", "--quiet", `refs/heads/${na
 let branches = positionals.map((name) => ({ name, old: tipOf(name) || fail(`${name} isn't a local branch`) }));
 
 // Parents before children, so every parent is replayed before the commits on top of it
-const commits = git("log", "--topo-order", "--reverse", "--format=%H %P%x00%s", ...branches.map((branch) => branch.old), `^${base}`)
+const commits = git("log", "--topo-order", "--reverse", "--format=%H %T %P%x00%s", ...branches.map((branch) => branch.old), `^${base}`)
   .split("\n")
   .filter(Boolean)
   .map((line) => {
     const [shas, subject] = line.split("\0");
-    const [sha, ...parents] = shas.split(" ");
-    return { sha, parents, subject };
+    const [sha, tree, ...parents] = shas.trim().split(" ");
+    return { sha, tree, parents, subject };
   });
 const position = new Map(commits.map((commit, i) => [commit.sha, i]));
 if (commits.length === 0) fail(`nothing in ${opts.base}..${positionals.join(" ")}`);
@@ -90,6 +89,20 @@ branches.sort((a, b) => (position.get(a.old) ?? -1) - (position.get(b.old) ?? -1
 
 const problems = [];
 const bySha = new Map(commits.map((commit) => [commit.sha, commit]));
+
+// Only for an ancestor in the range: every path down to one stays in the range, so the log has all of it
+const ancestors = new Map();
+const isAncestor = (ancestor, sha) => {
+  if (!ancestors.has(sha)) {
+    const reached = new Set([sha]);
+    // A Set's loop also visits what's added during it
+    for (const next of reached) for (const parent of bySha.get(next)?.parents ?? []) reached.add(parent);
+    ancestors.set(sha, reached);
+  }
+  return ancestors.get(sha).has(ancestor);
+};
+// A named branch at or below the base, and a rewritten commit, aren't in the log
+const treeOf = (sha) => bySha.get(sha)?.tree ?? git("rev-parse", `${sha}^{tree}`);
 const inRange = (ref) => bySha.get(sh(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { allowFail: true }).stdout.trim());
 
 // Each mapped or fixup commit's target commit, "drop" or "keep"
@@ -168,8 +181,19 @@ const threeWay = (mergeBase, ours, theirs, what) => {
   return tree;
 };
 
+// `cat-file --batch` prints "<sha> commit <bytes>", the commit and a newline for each, so slice it by bytes
+const batch = sh(["cat-file", "--batch"], { input: Buffer.from(commits.map((commit) => commit.sha).join("\n")), encoding: "buffer" }).stdout;
+const rawCommits = new Map();
+let next = 0;
+for (const { sha } of commits) {
+  const start = batch.indexOf("\n", next) + 1;
+  const end = start + Number(batch.toString("utf8", next, start).split(" ")[2]);
+  rawCommits.set(sha, batch.toString("utf8", start, end));
+  next = end + 1;
+}
+
 const messageOf = (sha) => {
-  const raw = sh(["cat-file", "commit", sha]).stdout;
+  const raw = rawCommits.get(sha);
   return raw.slice(raw.indexOf("\n\n") + 2);
 };
 
@@ -187,7 +211,7 @@ if (unnamed.length > 0) fail(`kept without a new message (map an amend! commit o
 
 // Keeping the original committer date makes the dry run's new SHAs the ones --apply moves the branches to
 const commitTree = (sha, tree, parents, message = messageOf(sha)) => {
-  const raw = sh(["cat-file", "commit", sha]).stdout;
+  const raw = rawCommits.get(sha);
   const headers = raw.slice(0, raw.indexOf("\n\n"));
   const person = (role) => headers.match(new RegExp(`^${role} (.*) <(.*)> (\\d+ [+-]\\d{4})$`, "m"));
   const [, name, email, authored] = person("author");
@@ -210,7 +234,7 @@ for (const commit of commits) {
   const own = folds.get(commit.sha) ?? [];
   if (own.length === 0 && parents.every((parent, i) => parent === commit.parents[i])) continue;
 
-  let tree = git("rev-parse", `${commit.sha}^{tree}`);
+  let tree = commit.tree;
   commit.parents.forEach((parent, i) => {
     if (parents[i] !== parent) tree = threeWay(parent, tree, parents[i], `Replaying ${describe(commit)} on its new parent ${short(parents[i])}`);
   });
@@ -229,7 +253,7 @@ for (const branch of branches) {
   branch.new = mapped(branch.old);
   branch.worktree = worktrees.find((worktree) => worktree.branch === branch.name)?.path;
   branch.landed = fixups.filter((fixup) => isAncestor(fixup.target.sha, branch.old) && !isAncestor(fixup.sha, branch.old));
-  let expected = git("rev-parse", `${branch.old}^{tree}`);
+  let expected = treeOf(branch.old);
   for (const fixup of branch.landed) expected = threeWay(fixup.parents[0], expected, fixup.sha, `Checking ${branch.name}: ${describe(fixup)}`);
   // Newest first, so a revert comes back out before the commit it reverts
   branch.without = dropped.filter((commit) => isAncestor(commit.sha, branch.old));
@@ -239,7 +263,7 @@ for (const branch of branches) {
   for (const commit of branch.without.filter((commit) => branch.without.includes(commit.partner)).toReversed())
     canceled = threeWay(commit.sha, canceled, commit.parents[0], `Checking ${branch.name} without ${describe(commit)}`);
   for (const commit of branch.without.toReversed()) expected = threeWay(commit.sha, expected, commit.parents[0], `Checking ${branch.name} without ${describe(commit)}`);
-  const actual = git("rev-parse", `${branch.new}^{tree}`);
+  const actual = treeOf(branch.new);
   if (canceled !== folded) branch.mismatch = "a dropped revert and its target don't cancel out";
   else branch.mismatch = actual === expected ? "" : git("diff", "--name-only", expected, actual);
   branch.before = shape(branch.old);

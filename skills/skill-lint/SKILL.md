@@ -9,7 +9,7 @@ Answer one question: is this skill ready for someone else to install? The script
 
 ## 1. Run the script
 
-From the repo root, since it reads the deny list from the current directory:
+From the repo root:
 
 ```sh
 node <this skill's folder>/scripts/skill-lint.mjs [skill folders or folders of skills]
@@ -20,7 +20,7 @@ With no arguments it checks every skill under `./skills`. It's read-only and tak
 - **ERROR** breaks the open format or leaks something private. Fix it.
 - **WARN** needs judgment. Fix it, or keep it and say why in your report.
 
-Private names come from `.agents/skill-lint.json` (`{ "deny": ["my-name", "my-employer"] }`, regexes, case-insensitive) plus `--deny <regex>`. Home paths (`/Users/<name>`, `/home/<name>`) are always flagged. If the repo has no deny list and the skills came from private work, write one before you trust a clean run. Keep that file out of git: it lists the names you're keeping out.
+Private names come from `.agents/skill-lint.json` in the repo, or in its main checkout when you're in a worktree (`{ "deny": ["my-name", "my-employer"] }`, regexes, case-insensitive) plus `--deny <regex>`. Home paths (`/Users/<name>`, `/home/<name>`) are always flagged. If it prints `deny list: none` and the skills came from private work, write one before you trust a clean run. Keep that file out of git: it lists the names you're keeping out.
 
 When the repo has a `README.md` or `.claude-plugin/marketplace.json`, the script also warns about a skill missing from the README's table or from every plugin.
 
@@ -30,7 +30,7 @@ The script can't judge these. Check every skill in scope against the repo's styl
 
 - **Description:** the first sentence says what it does. It lists the phrases people actually type, including indirect ones, and names a neighbor it could be confused with. It loads in every session, so it stays at about 500 characters (the script warns above 500 and errors above 1,024).
 - **Goal first:** the body opens with the question it answers or the thing it produces.
-- **Steps are checkable:** numbered, and each names its command, file or tool.
+- **Steps are checkable:** each names its command, file or tool. They're numbered only where the order matters.
 - **One example of the output**, in a code block.
 - **Deterministic work is in a script**, not described in prose for the model to redo each time.
 - **Stands alone:** everything it needs is in its folder. A reference to another skill names it and says what happens when it isn't installed.

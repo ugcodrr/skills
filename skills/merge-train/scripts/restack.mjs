@@ -29,7 +29,7 @@ if (!parentNumber && now.baseRefName !== defaultBranch) {
 }
 if (!parentNumber) fail(`#${child} has no stack parent in ${state ? `state.json (${state.generatedAt})` : "state.json (none yet)"} or in its base ${now.baseRefName}`);
 
-const parent = gh("pr", "view", String(parentNumber), "--repo", repo, "--json", "number,state,mergedAt,headRefOid,baseRefName");
+const parent = gh("pr", "view", String(parentNumber), "--repo", repo, "--json", "number,state,mergedAt,mergeCommit,headRefOid,baseRefName");
 if (parent.state !== "MERGED") {
   console.log(`#${parentNumber} (the parent) is ${parent.state.toLowerCase()}, not merged. Nothing to restack yet.`);
   process.exit(0);
@@ -49,17 +49,47 @@ if (isAncestor(oldTip, base)) {
   process.exit(0);
 }
 
+// Restacked: it sits on the squash commit or the base's tip, and shares nothing with the parent that the base lacks.
+// A merge means it may have only merged the base, and still carry commits the parent has since rewritten
+const onBase = [parent.mergeCommit?.oid, base].some((commit) => commit && isAncestor(commit, head));
+const hasMerges = git("rev-list", "--count", "--merges", `${base}..${head}`) !== "0";
+if (onBase && !hasMerges && isAncestor(git("merge-base", oldTip, head), base)) {
+  console.log(`#${child} is already restacked onto ${base}, so there's nothing to push. Its commits, which should all be its own:\n${git("log", "--oneline", `${base}..${head}`).replace(/^/gm, "  ")}`);
+  if (now.baseRefName !== target) console.log(`Retarget it, with the user's OK: gh pr edit ${child} --repo ${repo} --base ${target}`);
+  process.exit(0);
+}
+
+// A child cut before the parent was force-pushed still holds the commits that push replaced, and moving them
+// would bring back what the parent dropped
+const FORCE_PUSHES = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(last:100,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{beforeCommit{oid}}}}}}}";
+const [owner, name] = repo.split("/");
+const pushes = gh("api", "graphql", "-f", `query=${FORCE_PUSHES}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${parentNumber}`).data.repository.pullRequest.timelineItems.nodes;
+const hasCommit = (sha) => sh("git", ["cat-file", "-e", `${sha}^{commit}`], { allowFail: true }).status === 0;
+const replacedTips = [];
+for (const sha of pushes.map((push) => push.beforeCommit?.oid).filter(Boolean)) {
+  if (hasCommit(sha) || sh("git", ["fetch", "--quiet", remote, sha], { allowFail: true }).status === 0) replacedTips.push(sha);
+  else console.log(`Couldn't fetch ${short(sha)}, which a force-push replaced on #${parentNumber}. Check the list below for commits that #${parentNumber} dropped.`);
+}
+const inherited = [`${oldTip}..${head}`, `^${base}`];
+const own = [...inherited, ...replacedTips.map((sha) => `^${sha}`)];
+
 // The rebase drops merge commits (the parent merged up into the child), so list only what it replays
-const ownCommits = git("log", "--oneline", "--no-merges", `${oldTip}..${head}`, `^${base}`);
+const ownCommits = git("log", "--oneline", "--no-merges", ...own);
+const ownShas = new Set(git("rev-list", "--no-merges", ...own).split("\n"));
+const replacedCommits = git("log", "--format=%H %h %s", "--no-merges", ...inherited).split("\n").filter((line) => line && !ownShas.has(line.split(" ")[0])).map((line) => line.slice(line.indexOf(" ") + 1));
 // A child that merged the base itself carries base commits a rebase would replay, so pick its own instead
 const mergedBase = git("rev-list", "--count", "--no-merges", `${oldTip}..${head}`) !== git("rev-list", "--count", "--no-merges", `${oldTip}..${head}`, `^${base}`);
-const picks = git("rev-list", "--reverse", "--topo-order", "--no-merges", `${oldTip}..${head}`, `^${base}`).split("\n").map(short).join(" ");
+const picks = git("rev-list", "--reverse", "--topo-order", "--no-merges", ...own).split("\n").map(short).join(" ");
 const verify = settings.verify ?? "<the project's verify command>";
 const temp = scratchWorktree(`restack-${repo.replace("/", "-")}-${child}`);
 const mine = now.author.login === login() && !now.isCrossRepository;
 
 console.log(`#${child} (${branch}) sits on #${parentNumber}, which merged ${parent.mergedAt.slice(0, 10)}. Old parent tip: ${short(oldTip)}.`);
 console.log(`Its own commits, which the restack keeps:\n${(ownCommits || "(none)").replace(/^/gm, "  ")}\n`);
+if (replacedCommits.length > 0) {
+  console.log(`Left out, because a force-push took them off #${parentNumber} after this PR branched. If one was moved here on purpose, add it to the cherry-pick:\n${replacedCommits.join("\n").replace(/^/gm, "  ")}\n`);
+}
+if (!picks) fail(`#${child} has no commits of its own, so moving it would leave an empty PR. If it needs a commit from the list above, cherry-pick that onto ${base}. Otherwise the user can close it`);
 if (!mine) {
   console.log(`#${child} is ${now.author.login}'s${now.isCrossRepository ? ", from a fork" : ""}: report the restack to them, don't push it.`);
   process.exit(0);
@@ -67,14 +97,14 @@ if (!mine) {
 console.log("Ask the user before running these: the push rewrites a pushed branch.\n");
 console.log(
   [
-    ...(mergedBase
+    ...(mergedBase || replacedCommits.length > 0
       ? [`git worktree add --detach ${temp} ${base}`, `git -C ${temp} cherry-pick ${picks}`]
       : [`git worktree add --detach ${temp} ${now.headRefOid}`, `git -C ${temp} rebase --onto ${base} ${oldTip}`]),
     `git -C ${temp} log --oneline ${base}..HEAD   # should list only the commits above`,
     `(cd ${temp} && ${verify})`,
     `git -C ${temp} push --force-with-lease=refs/heads/${branch}:${now.headRefOid} ${remote} HEAD:refs/heads/${branch}`,
     ...(now.baseRefName === target ? [] : [`gh pr edit ${child} --repo ${repo} --base ${target}`]),
-    `git worktree remove --force ${temp}`,
+    `git worktree remove ${temp}`,
   ].join("\n"),
 );
 

@@ -22,7 +22,7 @@ Defaults for every run can live in `.agents/unattended.md` in the project or `~/
 ## 2. During the run
 
 - **Decide or skip, never wait.** When the code or docs don't answer a question, take the recommended option if it's safe and reversible (a local commit, a new branch, a new file), and log it under Decided for you. If it publishes, deletes, overwrites someone's work, spends money or goes beyond the brief, skip it and log it under Needs you.
-- **Keep a log a fresh agent could resume from.** Write `.agents/unattended/<run>/log.md` in the main checkout, so it outlives the run's worktree. Start it from `references/log-template.md`, and update it after each step with the next action. Keep the folder out of git with a `.gitignore` of `*` inside it.
+- **Keep a log a fresh agent could resume from.** Write `.agents/unattended/<run>/log.md` in the main checkout, so it outlives the run's worktree (or `~/.agents/unattended/<run>/log.md` if the host blocks writes to the main checkout). Start it from `references/log-template.md`, and update it after each step with the next action. Keep the folder out of git with a `.gitignore` of `*` inside it.
 - **Keep git local.** One branch per item, cut from the recorded base. Commit unfinished work as WIP rather than stashing it, since every worktree shares one stash list. When the brief authorized a push, push only the commit that passed every check, and never force.
 - **Stay out of others' way.** If the run's own worktree has changes you didn't make, someone is working there, so stop. In a shared checkout, commit only your own paths.
 - **Wait properly.** Run long jobs in the background and act on their completion. Give every probe a timeout, so one hang can't eat the run.
@@ -49,7 +49,7 @@ Decided for you
 Needs you
 - Decide: item 3 removes the public /v1/hooks route. Skipped, since it deletes an API. Recommended: deprecate it first.
 - Do: push both branches and open PRs. Bodies are drafted in .agents/unattended/webhooks/drafts/.
-- Review: `fix/retry-cap` conflicts with #131 in src/queue.ts (`git merge-tree`). Whichever lands second resolves it.
+- Review: `fix/retry-cap` conflicts with PR #131 "fix(webhooks): retry failed deliveries" in src/queue.ts (`git merge-tree`). Whichever lands second resolves it.
 
 Stopped at the hard budget limit after item 2 (20 of 20 build attempts).
 Log: ~/src/acme-api/.agents/unattended/webhooks/log.md

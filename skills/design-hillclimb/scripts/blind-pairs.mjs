@@ -18,6 +18,9 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+// Exit 1 means a missing case, so a file error must not end that way
+process.on("uncaughtException", (error) => fail(error.message));
+
 const IMAGE = /\.(png|jpe?g|webp|gif|avif|svg)$/i;
 
 let parsed;

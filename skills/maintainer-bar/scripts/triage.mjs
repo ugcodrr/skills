@@ -41,8 +41,21 @@ if (wanted.length === 0) {
 }
 
 const bases = baseRefspecs(remote, open.filter((pr) => wanted.includes(pr.number)).map((pr) => pr.baseRefName));
-const fetched = git("fetch", "-q", remote, ...bases, ...wanted.filter((n) => open.some((pr) => pr.number === n)).map((n) => `pull/${n}/head`));
+const yours = wanted.filter((n) => open.some((pr) => pr.number === n));
+const fetched = git("fetch", "-q", remote, ...bases, ...yours.map((n) => `pull/${n}/head`));
 if (fetched.status !== 0) fail(`git fetch ${remote} failed: ${fetched.stderr.trim()}`);
+
+// The ledger holds local dates, and east of UTC a day starts before its UTC midnight
+const talkSince = (date) => (date ? new Date(`${date}T00:00:00`).toISOString() : "1970-01-01T00:00:00Z");
+const talkLists = await ghPages(yours.flatMap((n) => {
+  const ledger = row(n);
+  const since = talkSince(ledger && cells(ledger.line)[3]);
+  return [
+    `repos/${repo}/issues/${n}/comments?since=${since}&per_page=100`,
+    `repos/${repo}/pulls/${n}/comments?since=${since}&per_page=100`,
+    `repos/${repo}/pulls/${n}/reviews?per_page=100`,
+  ];
+}));
 
 for (const n of wanted) {
   const pr = open.find((p) => p.number === n);
@@ -71,8 +84,9 @@ for (const n of wanted) {
 
   const files = git("diff", "--name-only", `${base}...${head}`).stdout.split("\n").filter(Boolean);
   const touching = date && files.length
-    ? // A bare date means that day at the current time of day, which hides commits from earlier that day
-      git("log", "--format=%h %s", `--since=${date}T00:00:00`, base, "--", ...files).stdout.trim().split("\n").filter(Boolean)
+    ? // A bare date means that day at the current time of day, which hides commits from earlier that day.
+      // --first-parent dates a merged branch by its merge, since its commits can be older than the review
+      git("log", "--first-parent", "--format=%h %s", `--since=${date}T00:00:00`, base, "--", ...files).stdout.trim().split("\n").filter(Boolean)
     : [];
 
   // merge-tree exits 1 on conflicts and prints the tree, then the conflicted paths, then a blank line
@@ -80,13 +94,10 @@ for (const n of wanted) {
   const conflicts = merge.status === 1 ? merge.stdout.split("\n\n")[0].split("\n").slice(1).filter(Boolean) : [];
   const mergeNote = merge.status > 1 ? `couldn't test (${merge.stderr.trim().split("\n")[0]})` : conflicts.length ? `conflicts in ${conflicts.join(", ")}` : "clean";
 
-  const since = date ? `${date}T00:00:00Z` : "1970-01-01T00:00:00Z";
+  const since = talkSince(date);
   const others = (list, at) => list.filter((c) => c.user?.login !== me && !isBot(c.user) && (c[at] ?? "") >= since);
-  const talk = [
-    ...others(ghPages(`repos/${repo}/issues/${n}/comments?since=${since}&per_page=100`), "created_at"),
-    ...others(ghPages(`repos/${repo}/pulls/${n}/comments?since=${since}&per_page=100`), "created_at"),
-    ...others(ghPages(`repos/${repo}/pulls/${n}/reviews?per_page=100`), "submitted_at"),
-  ];
+  const [comments, reviewComments, reviews] = talkLists.splice(0, 3);
+  const talk = [...others(comments, "created_at"), ...others(reviewComments, "created_at"), ...others(reviews, "submitted_at")];
   const authors = [...new Set(talk.map((c) => c.user.login))];
 
   scope ??= touching.length || conflicts.length || talk.length ? "recheck" : "skip";
