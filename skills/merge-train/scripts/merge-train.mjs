@@ -309,6 +309,7 @@ const lines = [
       const chain = [...ancestors(i.pr.number).toReversed(), i.pr.number];
       return `- ${title(i.pr.number)}: ${newTrunkConflicts(i).join(", ")} (stacked: ${chain.map((n) => `#${n}`).join(" -> ")}; merge ${i.trunk} into #${chain[0]} and carry it up, resolving it here)`;
     }),
+    "If a PR's parent just squash-merged, run restack.mjs on it instead: the conflict can be with the parent's own changes.",
   ),
   ...section(
     "PR heads behind their branch (push a new commit, even an empty one, so GitHub catches up)",

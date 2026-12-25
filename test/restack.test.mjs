@@ -30,15 +30,16 @@ const add = (...files) => {
 };
 
 /** A gh that answers restack.mjs's calls: #1 is the merged parent and #2 its open child. */
-function fakeGh({ parent, child, squash, replaced }) {
+function fakeGh({ parent, child, squash, replaced, base = "parent" }) {
   const author = { login: "me" };
   const answers = {
     "repo view": { nameWithOwner: "acme/api", defaultBranchRef: { name: "main" } },
     "pr view 1": { number: 1, state: "MERGED", mergedAt: "2026-01-02T00:00:00Z", mergeCommit: { oid: squash }, headRefOid: parent, baseRefName: "main" },
-    "pr view 2": { number: 2, headRefName: "child", headRefOid: child, baseRefName: "parent", state: "OPEN", author, isCrossRepository: false },
+    "pr view 2": { number: 2, headRefName: "child", headRefOid: child, baseRefName: base, state: "OPEN", author, isCrossRepository: false },
     "pr list --head": [{ number: 1, state: "MERGED", isCrossRepository: false }],
     "pr list --base": [],
-    "api graphql": { data: { repository: { pullRequest: { timelineItems: { nodes: replaced.map((oid) => ({ beforeCommit: { oid } })) } } } } },
+    "force-pushes": replaced.map((oid) => ({ beforeCommit: { oid } })),
+    "base changes": [{ previousRefName: "main" }, { oldBase: "parent" }],
   };
   const source = `#!/usr/bin/env node
 const args = process.argv.slice(2);
@@ -46,7 +47,9 @@ if (args.join(" ").startsWith("api user")) { console.log("me"); process.exit(); 
 let key = args.slice(0, 2).join(" ");
 if (key === "pr view") key += " " + args[2];
 if (key === "pr list") key += args.includes("--head") ? " --head" : " --base";
-console.log(JSON.stringify(${JSON.stringify(answers)}[key]));
+const answers = ${JSON.stringify(answers)};
+const nodes = answers[args.some((arg) => arg.includes("BASE_REF_CHANGED_EVENT")) ? "base changes" : "force-pushes"];
+console.log(JSON.stringify(key === "api graphql" ? { data: { repository: { pullRequest: { timelineItems: { nodes } } } } } : answers[key]));
 `;
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "gh"), source);
@@ -84,6 +87,12 @@ test("restack leaves out what the parent dropped in a force-push after the child
   const { status, stdout, stderr } = restack();
   assert.equal(status, 0, stderr);
   assert.match(stdout, /force-push.*\n +\w+ parent work$/m);
+
+  // GitHub moves the child to main once the parent's branch is deleted, and a new plan then records no parent
+  fakeGh({ parent, child, squash, replaced: [before], base: "main" });
+  const retargeted = restack();
+  assert.equal(retargeted.status, 0, retargeted.stderr);
+  assert.match(retargeted.stdout, /^#2 \(child\) sits on #1,/m);
 
   const move = stdout.split("\n").filter((line) => /^git (worktree add|-C \S+ (rebase|cherry-pick)) /.test(line));
   assert.equal(move.length, 2, stdout);
