@@ -49,6 +49,7 @@ const botAuthors = new Set(settings.botAuthors ?? []);
 const isBot = (pr) => pr.author.is_bot || /\[bot\]$|^app\//.test(pr.author.login) || botAuthors.has(pr.author.login);
 const CONCURRENCY = 8;
 const LIMIT = "500";
+const LISTED_CHECKS = 100;
 
 const listOpen = (author, fields) =>
   gh("pr", "list", "--repo", repo, "--state", "open", "--limit", LIMIT, ...(author === "any" ? [] : ["--author", author]), "--json", fields);
@@ -184,13 +185,22 @@ const perPr = await pool(prs, async (pr) => {
   return { trunk, trunkConflicts: await conflicts(tip, pr.headRefOid), behind: await behind(tip, pr.headRefOid), files: await changedFiles(tip, pr.headRefOid) };
 });
 
+// gh pr list cuts a PR's checks off at LISTED_CHECKS without saying so, and gh pr view reads them all
+const checksOf = await pool(prs, async (pr) => {
+  const listed = pr.statusCheckRollup ?? [];
+  if (listed.length < LISTED_CHECKS || (opts.only && !only.has(pr.number))) return listed;
+  const { status, stdout, stderr } = await shAsync("gh", ["pr", "view", String(pr.number), "--repo", repo, "--json", "statusCheckRollup"]);
+  if (status !== 0) fail(`couldn't read all the checks on #${pr.number}: ${stderr.trim()}`);
+  return JSON.parse(stdout).statusCheckRollup;
+});
+
 const info = new Map();
 for (const [index, pr] of prs.entries()) {
   const name = (check) => check.name ?? check.context;
   // A superseded run (canceled when a newer push started one) stays in the rollup; judge each check by its latest run
   const when = (check) => check.startedAt ?? check.completedAt ?? "";
   const latest = new Map();
-  for (const check of pr.statusCheckRollup ?? []) {
+  for (const check of checksOf[index]) {
     const key = `${check.workflowName ?? ""}/${name(check)}`;
     if (!latest.has(key) || when(check) > when(latest.get(key))) latest.set(key, check);
   }
