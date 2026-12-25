@@ -127,11 +127,10 @@ console.log(`ledger: ${upsert({ pr: n, head, verdict: opts.verdict, note: opts.n
 // Right after a push the new head has no checks yet, and gh exits non-zero when none are reported
 const checks = sh("gh", ["pr", "checks", n, "--repo", repo, "--json", "name,bucket"], { allowFail: true });
 const list = checks.stdout.trim().startsWith("[") ? JSON.parse(checks.stdout) : [];
+const problem = checks.stderr.trim();
 const buckets = {};
 for (const check of list) (buckets[check.bucket] ??= []).push(check.name);
-console.log(
-  list.length === 0
-    ? "checks: none reported yet"
-    : `checks: ${Object.entries(buckets).map(([bucket, names]) => `${names.length} ${bucket}${bucket === "pass" ? "" : ` (${names.join(", ")})`}`).join(", ")}`,
-);
+if (list.length > 0) console.log(`checks: ${Object.entries(buckets).map(([bucket, names]) => `${names.length} ${bucket}${bucket === "pass" ? "" : ` (${names.join(", ")})`}`).join(", ")}`);
+else if (problem === "" || problem.startsWith("no checks reported")) console.log("checks: none reported yet");
+else console.log(`checks: UNKNOWN, gh couldn't read them: ${problem.split("\n")[0]}`);
 console.log(`url: ${pr.url}`);

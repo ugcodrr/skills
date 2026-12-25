@@ -28,7 +28,7 @@ Install the skills from https://github.com/ugcodrr/skills.
 
 Or copy a folder from `skills/` into `~/.claude/skills/`, or your agent's skills folder, and edit it.
 
-The scripts need Node 20 or later and git. The ones that read pull requests also need the [GitHub CLI](https://cli.github.com) 2.48 or later, logged in. gridlines and pr-visuals need Playwright, and each says how to install it.
+The scripts need Node 20 or later and git. The ones that read pull requests also need the [GitHub CLI](https://cli.github.com) 2.50 or later, logged in. gridlines and pr-visuals need Playwright, and each says how to install it.
 
 Then ask in plain words ("can I close this?") or name the skill: `/settle`, or `/threads:settle` if you installed the plugin.
 
