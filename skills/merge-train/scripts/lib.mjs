@@ -65,7 +65,8 @@ export function repoContext() {
   const urlMatches = new RegExp(`[:/]${escaped}(\\.git)?/?$`, "i");
   const remotes = git("remote", "-v")
     .split("\n")
-    .filter((line) => line.endsWith("(fetch)"))
+    // A partial clone adds its filter after "(fetch)"
+    .filter((line) => line.includes(" (fetch)"))
     .map((line) => line.split(/\s+/));
   const remote = remotes.find(([, url]) => urlMatches.test(url))?.[0] ?? remotes.find(([name]) => name === "origin")?.[0];
   if (!remote) fail(`no git remote points at ${repo}`);
