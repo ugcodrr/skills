@@ -117,6 +117,9 @@ console.log(
     `git worktree remove ${temp}`,
   ].join("\n"),
 );
+if (sh("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { allowFail: true }).status === 0) {
+  console.log(`\nThe local branch ${branch} still has the old commits. After the push, in its checkout: git rebase --onto ${remote}/${branch} ${now.headRefOid}`);
+}
 
 const upper = gh("pr", "list", "--repo", repo, "--state", "open", "--base", branch, "--json", "number,headRefName");
 if (upper.length > 0) {

@@ -87,6 +87,7 @@ test("restack leaves out what the parent dropped in a force-push after the child
   const { status, stdout, stderr } = restack();
   assert.equal(status, 0, stderr);
   assert.match(stdout, /force-push.*\n +\w+ parent work$/m);
+  assert.match(stdout, new RegExp(`local branch child .*git rebase --onto origin/child ${child}$`, "m"));
 
   // GitHub moves the child to main once the parent's branch is deleted, and a new plan then records no parent
   fakeGh({ parent, child, squash, replaced: [before], base: "main" });
