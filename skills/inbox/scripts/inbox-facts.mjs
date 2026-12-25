@@ -380,7 +380,7 @@ async function local(path, common, repeated) {
       if (count === 0) saved++;
       else unpushed.push({ name, sha, count });
     }
-    const merged = await mergedHeads(path, unpushed.map((ref) => ref.name).filter((name) => !name.startsWith("(")));
+    const merged = await mergedCommits(path, unpushed.map((ref) => ref.name).filter((name) => !name.startsWith("(")));
     for (const { name, sha, count } of unpushed) {
       if (merged.get(name)?.includes(sha)) {
         landed++;
@@ -398,7 +398,7 @@ async function local(path, common, repeated) {
     out.push(`  ${stash}`);
   }
   const pushed = remotes.length ? `, ${saved} ${saved === 1 ? "branch" : "branches"} with every commit on a remote` : "";
-  const merged = landed ? `, ${landed} at the head of a merged PR whose remote branch is gone` : "";
+  const merged = landed ? `, ${landed} in a merged PR whose remote branch is gone` : "";
   out.push(`  ${clean} clean ${clean === 1 ? "worktree" : "worktrees"}${pushed}${merged}`);
   return out;
 }
@@ -423,22 +423,23 @@ function countFrom(tip, parents) {
   return reached.size;
 }
 
-// A squash merge that deletes its branch leaves the local one on no live head. Only a merged PR whose
-// head is the local tip counts, so a lookup that fails reports the branch as unpushed.
-async function mergedHeads(path, names) {
-  const heads = new Map();
-  if (options["no-gh"]) return heads;
+// A squash merge that deletes its branch leaves the local one on no live head. Only a merged PR that
+// holds the local tip counts, so a lookup that fails reports the branch as unpushed. The tip isn't always the
+// PR's head: the PR can gain commits, like a merge of its base, after the last pull.
+async function mergedCommits(path, names) {
+  const commits = new Map();
+  if (options["no-gh"]) return commits;
   for (let start = 0; start < names.length; start += 50) {
     const batch = names.slice(start, start + 50);
-    const fields = batch.map((name, index) => `b${index}: pullRequests(headRefName: ${JSON.stringify(name)}, states: MERGED, last: 5) { nodes { headRefOid } }`);
+    const fields = batch.map((name, index) => `b${index}: pullRequests(headRefName: ${JSON.stringify(name)}, states: MERGED, last: 5) { nodes { headRefOid commits(last: 100) { nodes { commit { oid } } } } }`);
     const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
     const json = await run("gh", ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `query=${query}`], undefined, path);
     try {
       const repository = JSON.parse(json).data.repository;
-      batch.forEach((name, index) => heads.set(name, repository[`b${index}`].nodes.map((pr) => pr.headRefOid)));
+      batch.forEach((name, index) => commits.set(name, repository[`b${index}`].nodes.flatMap((pr) => [pr.headRefOid, ...pr.commits.nodes.map(({ commit }) => commit.oid)])));
     } catch {
       continue;
     }
   }
-  return heads;
+  return commits;
 }
