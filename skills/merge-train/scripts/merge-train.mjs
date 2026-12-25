@@ -134,6 +134,23 @@ const ancestors = (number) => {
   for (let p = parentOf(number); p && !chain.includes(p); p = parentOf(p)) chain.push(p);
   return chain;
 };
+
+/** The merged PRs from each branch, forks' left out, from one query */
+const mergedFrom = (branches) => {
+  if (branches.length === 0) return new Map();
+  const [owner, name] = repo.split("/");
+  const fields = branches.map((branch, i) => `b${i}: pullRequests(headRefName: ${JSON.stringify(branch)}, states: MERGED, last: 20) { nodes { number headRefOid isCrossRepository } }`);
+  const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
+  const { repository } = gh("api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`).data;
+  return new Map(branches.map((branch, i) => [branch, repository[`b${i}`].nodes.filter((pr) => !pr.isCrossRepository)]));
+};
+const bases = new Set(prs.flatMap((pr) => [pr.number, ...ancestors(pr.number)]).map((number) => baseOf.get(number)));
+bases.delete(defaultBranch);
+const mergedByBase = mergedFrom([...bases]);
+// A branch that merged before and has a PR open again is long-lived, like develop, and PRs into it aren't stacked
+// on its release PR
+for (const [branch, merged] of mergedByBase) if (merged.length > 0) prByHead.delete(branch);
+
 // The branch a PR, or the bottom of its stack, merges into
 const trunkOf = (number) => baseOf.get(ancestors(number).at(-1) ?? number);
 
@@ -146,20 +163,12 @@ sh("git", [
 ]);
 const trunkTip = new Map(trunks.map((name) => [name, git("rev-parse", `refs/remotes/${remote}/${name}`)]));
 
-const ghAsync = async (what, ...args) => {
-  const { status, stdout, stderr } = await shAsync("gh", args);
-  if (status !== 0) fail(`couldn't read ${what}: ${stderr.trim()}`);
-  return JSON.parse(stdout);
-};
-
 // A merged parent's branch often stays, and merging a child into it never reaches the default branch. A branch
 // that merged more than once is long-lived, like develop
 const mergedTrunks = new Map();
-await pool(trunks.filter((name) => name !== defaultBranch), async (name) => {
-  const listed = await ghAsync(`the merged PRs from ${name}`, "pr", "list", "--repo", repo, "--state", "merged", "--head", name, "--json", "number,headRefOid,isCrossRepository");
-  const merged = listed.filter((pr) => !pr.isCrossRepository);
-  if (merged.length === 1 && merged[0].headRefOid === trunkTip.get(name)) mergedTrunks.set(name, merged[0].number);
-});
+for (const [branch, merged] of mergedByBase) {
+  if (merged.length === 1 && merged[0].headRefOid === trunkTip.get(branch)) mergedTrunks.set(branch, merged[0].number);
+}
 
 // GitHub can stop moving a PR's head after a push, so compare it with the branch
 const stuck = prs.filter((pr) => !pr.isCrossRepository && heads.has(pr.headRefName) && heads.get(pr.headRefName) !== pr.headRefOid);
@@ -204,8 +213,9 @@ const perPr = await pool(prs, async (pr) => {
 const checksOf = await pool(prs, async (pr) => {
   const listed = pr.statusCheckRollup ?? [];
   if (listed.length < LISTED_CHECKS || (opts.only && !only.has(pr.number))) return listed;
-  const { statusCheckRollup } = await ghAsync(`all the checks on #${pr.number}`, "pr", "view", String(pr.number), "--repo", repo, "--json", "statusCheckRollup");
-  return statusCheckRollup;
+  const { status, stdout, stderr } = await shAsync("gh", ["pr", "view", String(pr.number), "--repo", repo, "--json", "statusCheckRollup"]);
+  if (status !== 0) fail(`couldn't read all the checks on #${pr.number}: ${stderr.trim()}`);
+  return JSON.parse(stdout).statusCheckRollup;
 });
 
 const info = new Map();
