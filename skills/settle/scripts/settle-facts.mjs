@@ -225,10 +225,15 @@ function pullRequests(branch, local, loose) {
     if (isUndecided) unknown(`GitHub hasn't worked out whether #${pr.number} conflicts with ${pr.baseRefName}; try again in a minute`);
     if (!rollup) unknown(`#${pr.number} has 100 or more checks and they couldn't all be read`);
     // A squash or rebase merge leaves the branch's own commits on no remote branch
-    if (loose > 0 && pr.state === "MERGED" && pr.headRefOid === local) console.log(`    merged at this commit, so those ${loose} are in ${pr.baseRefName}`);
+    if (loose > 0 && pr.state === "MERGED" && (pr.headRefOid === local || hasCommit(pr, local))) console.log(`    merged with this commit in it, so those ${loose} are in ${pr.baseRefName}`);
   }
 
   if (prs.length === limit) console.log(`  (the first ${limit} PRs only)`);
+}
+
+// The PR can have gained commits, like a merge of its base, since the last pull
+function hasCommit(pr, sha) {
+  return lines(run("gh", ["pr", "view", pr.url, "--json", "commits", "--jq", ".commits[].oid"])).includes(sha);
 }
 
 function unresolvedThreads(url) {
