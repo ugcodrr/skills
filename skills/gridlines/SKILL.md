@@ -22,7 +22,7 @@ PW_DIR=<dir with playwright> TAG=<state> node <this skill's folder>/scripts/audi
 ```
 
 - `prep.mjs` default-exports `async (page) => {}` and opens the overlay, switches the tab or signs in. `TAG` names that state in the file name.
-- If Playwright is missing, install it in a scratch folder, never the project: `npm i --prefix <scratch> playwright`, then `npx --prefix <scratch> playwright install chromium`, and set `PW_DIR=<scratch>`. In a live browser, evaluate `scripts/probe.js` in the page instead, call `window.__gridlines()`, and take a screenshot.
+- If Playwright is missing, install it in a scratch folder, never the project: `npm i --prefix <scratch> playwright`, then `npx --prefix <scratch> playwright install chromium` (add `--with-deps`, which needs root, if Linux says a shared library is missing), and set `PW_DIR=<scratch>`. In a live browser, evaluate `scripts/probe.js` in the page instead, call `window.__gridlines()`, and take a screenshot.
 - Put a `.gitignore` holding `*` in `.agents/gridlines/`.
 - Exit 0 means every row is on its lines, 1 that one missed, 2 that it couldn't measure.
 

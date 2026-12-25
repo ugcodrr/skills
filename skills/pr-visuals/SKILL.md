@@ -20,6 +20,8 @@ npm i --prefix ~/.cache/pr-visuals/playwright playwright
 npx --prefix ~/.cache/pr-visuals/playwright playwright install chromium
 ```
 
+If Linux says a shared library is missing, add `--with-deps` to the second command. It needs root.
+
 ## 2. Pick the shots
 
 List them in `.agents/pr-visuals/<pr>/shots.json` (the branch name with `/` as `-` when there's no PR yet).
