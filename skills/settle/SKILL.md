@@ -21,7 +21,7 @@ Check only what this thread touched, and check it live: another thread may have 
   node <this skill's folder>/scripts/settle-facts.mjs <branch>... [--remote <name>] [--no-gh]
   ```
 
-  An `UNKNOWN` line or exit code 2 means unchecked, not clean. Every worktree shares one stash list, so count only the stashes this thread made. A PR is this thread's only if its head is this thread's commit, since `gh` matches by branch name.
+  An `UNKNOWN` line or exit code 2 means unchecked, not clean. Every worktree shares one stash list, so count only the stashes this thread made. A PR is this thread's only if its head is this thread's commit, or the script says it merged with that commit in it, since `gh` matches by branch name.
 - **Running work.** Shell tasks, subagents, scheduled jobs, PR watches, dev servers, and another thread working in this same worktree. Read each status once.
 - **Leftovers.** Worktrees, branches and temp files this thread made.
 

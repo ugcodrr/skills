@@ -4,8 +4,8 @@
  * stash, and for each branch (plus the current one, or a detached HEAD) where it stands against the
  * remotes' live heads, where it's checked out and its PRs. Read-only with no fetch: one ls-remote
  * per remote, one gh call per branch and one per open PR for its unresolved review threads, plus one
- * for a PR with 100 checks or more, or whose mergeable state GitHub hadn't worked out. Exits 0, or 2
- * when a fact couldn't be read (an UNKNOWN line).
+ * for a PR with 100 checks or more, whose mergeable state GitHub hadn't worked out, or that merged at
+ * another commit than the local one. Exits 0, or 2 when a fact couldn't be read (an UNKNOWN line).
  *
  *   node <this skill's folder>/scripts/settle-facts.mjs [branch…] [--remote <name>] [--no-gh]
  *

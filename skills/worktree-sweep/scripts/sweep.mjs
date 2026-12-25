@@ -336,7 +336,7 @@ if (!opts.list || opts.list.startsWith("refs/")) {
       items,
       command: temp
         ? `node ${self} -z --list ${id} | xargs -0 -n 1 git -C ${repoArg} update-ref -d`
-        : "none: another tool may own these; add the prefix to tempRefs in the settings if you know it's a leftover",
+        : `none: another tool may own these. List them with git for-each-ref ${id}, and add a prefix that holds only leftovers to tempRefs in the settings`,
     });
   }
 }

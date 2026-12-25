@@ -197,7 +197,7 @@ async function launch() {
     } catch (error) {
       // Playwright's first line doesn't say when Linux lacks a library the browser needs
       const reasons = error.message.split("\n");
-      errors.push(reasons.find((line) => line.includes("error while loading shared libraries"))?.trim() ?? reasons[0]);
+      errors.push(reasons.find((line) => /loading shared libraries|missing dependencies/.test(line))?.replaceAll("║", "").trim() ?? reasons[0]);
     }
   }
   stop(`couldn't launch Chromium or Chrome. Run npx playwright install chromium (on Linux it may need --with-deps), or set CHROMIUM_PATH.\n  ${errors.join("\n  ")}`);
