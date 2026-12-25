@@ -5,7 +5,7 @@
 // kept or recently touched worktree, a checked-out branch, a branch with commits no remote has, or a ref
 // holding the only copy of a commit.
 //
-//   node sweep.mjs                 one line per group, with its command
+//   node sweep.mjs                 each group with its command, every worktree, and the first 10 branches and refs
 //   node sweep.mjs --all           every item in every group, except other tools' refs
 //   node sweep.mjs --list <group>  the names the group's command takes, one per line (-z: NUL-separated, for xargs -0)
 //
@@ -33,6 +33,7 @@ const fail = (message) => {
   console.error(`sweep: ${message}`);
   process.exit(2);
 };
+const ROWS_SHOWN = 10;
 const run = promisify(execFile);
 const lines = (text) => text.split("\n").filter(Boolean);
 const sh = (args, { cwd, input, allowFail = false } = {}) => {
@@ -308,7 +309,7 @@ if (!opts.list || opts.list.startsWith("refs/")) {
   // Other tools keep live state in their own namespaces (T3 Code's refs/t3, Gerrit's refs/changes), so only
   // refs known to be leftovers get a delete command.
   const TEMP = /^refs\/(pr|backup|fold-backup|original)(\/|$)/;
-  const isTemp = (ref) => TEMP.test(ref) || tempRefs.some((prefix) => ref.startsWith(prefix));
+  const tempPrefix = (ref) => ref.match(TEMP)?.[0] ?? tempRefs.find((prefix) => ref.startsWith(prefix));
   const refGroups = new Map();
   // rev-list prints commits, so a ref to an annotated tag has to be matched by the commit it points to
   const target = "%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)";
@@ -316,11 +317,13 @@ if (!opts.list || opts.list.startsWith("refs/")) {
   const input = others.map(([sha]) => `${sha}\n`).join("");
   const onlyCopies = new Set(others.length > 0 ? lines(sh(["rev-list", "--stdin", "--not", "--branches", "--remotes", "--tags"], { input }).stdout) : []);
   for (const [sha, ref] of others) {
-    const parts = ref.split("/");
-    const id = parts.slice(0, parts.length > 3 ? 3 : 2).join("/");
+    const prefix = tempPrefix(ref);
+    // Not one group per folder, since a tool can make a folder per run
+    const id = prefix?.replace(/\/$/, "") ?? ref.split("/").slice(0, 2).join("/");
     const only = onlyCopies.has(sha);
+    const temp = prefix !== undefined;
     if (!refGroups.has(id)) refGroups.set(id, []);
-    refGroups.get(id).push({ name: ref, row: [ref, short(sha), only ? "only copy" : "kept elsewhere too"], takes: isTemp(ref) && !only, temp: isTemp(ref), only });
+    refGroups.get(id).push({ name: ref, row: [ref, short(sha), only ? "only copy" : "kept elsewhere too"], takes: temp && !only, temp, only });
   }
   for (const [id, items] of refGroups) {
     const only = items.filter((item) => item.only).length;
@@ -333,7 +336,7 @@ if (!opts.list || opts.list.startsWith("refs/")) {
       items,
       command: temp
         ? `node ${self} -z --list ${id} | xargs -0 -n 1 git -C ${repoArg} update-ref -d`
-        : "none: another tool may own these; add the prefix to tempRefs in the settings if you know it's a leftover",
+        : `none: another tool may own these. List them with git for-each-ref ${id}, and add a prefix that holds only leftovers to tempRefs in the settings`,
     });
   }
 }
@@ -359,10 +362,13 @@ for (const group of groups) {
   const held = group.items.length - takes;
   console.log(`\n${group.id} (${group.title}): ${group.items.length}${hasCommand && held ? `, ${held} held back` : ""}`);
   // Nothing to act on in other tools' refs, and there can be thousands
-  if (opts.all && group.kind !== "Other refs") {
-    const rows = [group.header, ...group.items.map((item) => item.row)];
+  if (group.kind !== "Other refs") {
+    // Every worktree has to be checked for someone using it, so none are cut
+    const shown = opts.all || group.kind === "Worktrees" ? group.items : group.items.slice(0, ROWS_SHOWN);
+    const rows = [group.header, ...shown.map((item) => item.row)];
     const widths = group.header.map((_, i) => Math.max(...rows.map((row) => String(row[i] ?? "").length)));
     for (const row of rows) console.log(`  ${row.map((cell, i) => String(cell ?? "").padEnd(widths[i])).join("  ").trimEnd()}`);
+    if (shown.length < group.items.length) console.log(`  ... ${group.items.length - shown.length} more (--all shows them)`);
   }
   console.log(`  ${hasCommand && takes ? "delete" : "command"}: ${group.command}`);
 }

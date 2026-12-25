@@ -5,7 +5,7 @@
 //   node restack.mjs <child pr>
 //
 // It finds the parent in .agents/merge-train/state.json (from a merge-train.mjs run made while the parent was
-// open), or from the child's base branch when GitHub hasn't retargeted it yet. The squash commit doesn't contain
+// open), or from the child's base branch, the one before GitHub retargeted it included. The squash commit doesn't contain
 // the parent's own commits, so the rebase needs the parent's old tip, which GitHub keeps on the merged PR.
 // Exits 0 when it printed the restack or there's nothing to do, 2 when it couldn't check.
 import { fail, gh, git, isAncestor, login, readState, remoteHeads, repoContext, scratchWorktree, sh, short } from "./lib.mjs";
@@ -21,13 +21,25 @@ if (now.state !== "OPEN") {
   process.exit(0);
 }
 
+const [owner, name] = repo.split("/");
+const timeline = (number, types, fields) => {
+  const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(last:100,itemTypes:[${types}]){nodes{${fields}}}}}}`;
+  return gh("api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`).data.repository.pullRequest.timelineItems.nodes;
+};
+const earlierBase = () =>
+  timeline(child, "AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT,BASE_REF_CHANGED_EVENT", "... on AutomaticBaseChangeSucceededEvent{oldBase} ... on BaseRefChangedEvent{previousRefName}")
+    .map((change) => change.oldBase ?? change.previousRefName)
+    .findLast((base) => base !== defaultBranch);
+
 let parentNumber = state?.prs[child]?.parent;
-if (!parentNumber && now.baseRefName !== defaultBranch) {
+const findParentBranch = () => (now.baseRefName === defaultBranch ? earlierBase() : now.baseRefName);
+const parentBranch = parentNumber ? undefined : findParentBranch();
+if (parentBranch) {
   // A branch name can have older closed PRs and same-named fork PRs: the live parent is the open one, else the newest merged
-  const candidates = gh("pr", "list", "--repo", repo, "--state", "all", "--head", now.baseRefName, "--limit", "20", "--json", "number,state,isCrossRepository").filter((pr) => !pr.isCrossRepository);
+  const candidates = gh("pr", "list", "--repo", repo, "--state", "all", "--head", parentBranch, "--limit", "20", "--json", "number,state,isCrossRepository").filter((pr) => !pr.isCrossRepository);
   parentNumber = (candidates.find((pr) => pr.state === "OPEN") ?? candidates.find((pr) => pr.state === "MERGED"))?.number;
 }
-if (!parentNumber) fail(`#${child} has no stack parent in ${state ? `state.json (${state.generatedAt})` : "state.json (none yet)"} or in its base ${now.baseRefName}`);
+if (!parentNumber) fail(`#${child} has no stack parent in ${state ? `state.json (${state.generatedAt})` : "state.json (none yet)"} or in its base branches, now ${now.baseRefName}`);
 
 const parent = gh("pr", "view", String(parentNumber), "--repo", repo, "--json", "number,state,mergedAt,mergeCommit,headRefOid,baseRefName");
 if (parent.state !== "MERGED") {
@@ -61,9 +73,7 @@ if (onBase && !hasMerges && isAncestor(git("merge-base", oldTip, head), base)) {
 
 // A child cut before the parent was force-pushed still holds the commits that push replaced, and moving them
 // would bring back what the parent dropped
-const FORCE_PUSHES = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(last:100,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{beforeCommit{oid}}}}}}}";
-const [owner, name] = repo.split("/");
-const pushes = gh("api", "graphql", "-f", `query=${FORCE_PUSHES}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${parentNumber}`).data.repository.pullRequest.timelineItems.nodes;
+const pushes = timeline(parentNumber, "HEAD_REF_FORCE_PUSHED_EVENT", "... on HeadRefForcePushedEvent{beforeCommit{oid}}");
 const hasCommit = (sha) => sh("git", ["cat-file", "-e", `${sha}^{commit}`], { allowFail: true }).status === 0;
 const replacedTips = [];
 for (const sha of pushes.map((push) => push.beforeCommit?.oid).filter(Boolean)) {
@@ -107,6 +117,9 @@ console.log(
     `git worktree remove ${temp}`,
   ].join("\n"),
 );
+if (sh("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { allowFail: true }).status === 0) {
+  console.log(`\nThe local branch ${branch} still has the old commits. After the push, in its checkout: git rebase --onto ${remote}/${branch} ${now.headRefOid}`);
+}
 
 const upper = gh("pr", "list", "--repo", repo, "--state", "open", "--base", branch, "--json", "number,headRefName");
 if (upper.length > 0) {

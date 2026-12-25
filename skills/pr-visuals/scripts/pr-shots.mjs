@@ -195,10 +195,12 @@ async function launch() {
     try {
       return await playwright.chromium.launch(options);
     } catch (error) {
-      errors.push(error.message.split("\n")[0]);
+      // Playwright's first line doesn't say when Linux lacks a library the browser needs
+      const reasons = error.message.split("\n");
+      errors.push(reasons.find((line) => /loading shared libraries|missing dependencies/.test(line))?.replaceAll("║", "").trim() ?? reasons[0]);
     }
   }
-  stop(`couldn't launch Chromium or Chrome. Run npx playwright install chromium, or set CHROMIUM_PATH.\n  ${errors.join("\n  ")}`);
+  stop(`couldn't launch Chromium or Chrome. Run npx playwright install chromium (on Linux it may need --with-deps), or set CHROMIUM_PATH.\n  ${errors.join("\n  ")}`);
 }
 
 /** Resolves both checkouts, then builds, serves and captures each side in turn */

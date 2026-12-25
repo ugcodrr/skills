@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -25,6 +25,15 @@ test("sweep offers to delete only the refs whose commit is kept elsewhere", () =
   git("update-ref", "refs/backup/alone-tag", "refs/tags/v1");
   git("tag", "-d", "v1");
   git("switch", "-q", "main");
-  const { stdout, stderr } = spawnSync(process.execPath, [SWEEP, "--list", "refs/backup"], { cwd: scratch, encoding: "utf8" });
-  assert.equal(stdout, "refs/backup/kept\n", stderr);
+  git("update-ref", "refs/backup/2026-01-02/kept", "HEAD");
+  git("update-ref", "refs/tool/live/kept", "HEAD");
+  git("update-ref", "refs/tool/tmp/1/kept", "HEAD");
+  mkdirSync(join(scratch, ".agents"));
+  writeFileSync(join(scratch, ".agents/worktree-sweep.json"), JSON.stringify({ tempRefs: ["refs/tool/tmp/"] }));
+  const takes = (group) => {
+    const { stdout, stderr } = spawnSync(process.execPath, [SWEEP, "--list", group], { cwd: scratch, encoding: "utf8" });
+    return stdout || stderr;
+  };
+  assert.equal(takes("refs/backup"), "refs/backup/2026-01-02/kept\nrefs/backup/kept\n");
+  assert.equal(takes("refs/tool/tmp"), "refs/tool/tmp/1/kept\n");
 });

@@ -49,6 +49,7 @@ const botAuthors = new Set(settings.botAuthors ?? []);
 const isBot = (pr) => pr.author.is_bot || /\[bot\]$|^app\//.test(pr.author.login) || botAuthors.has(pr.author.login);
 const CONCURRENCY = 8;
 const LIMIT = "500";
+const LISTED_CHECKS = 100;
 
 const listOpen = (author, fields) =>
   gh("pr", "list", "--repo", repo, "--state", "open", "--limit", LIMIT, ...(author === "any" ? [] : ["--author", author]), "--json", fields);
@@ -133,6 +134,26 @@ const ancestors = (number) => {
   for (let p = parentOf(number); p && !chain.includes(p); p = parentOf(p)) chain.push(p);
   return chain;
 };
+
+/** For each branch, the merged PRs from it (forks' left out) and whether any merged into it, from one query */
+const mergedPrs = (branches) => {
+  if (branches.length === 0) return new Map();
+  const [owner, name] = repo.split("/");
+  const fields = branches.map((branch, i) => {
+    const quoted = JSON.stringify(branch);
+    return `from${i}: pullRequests(headRefName: ${quoted}, states: MERGED, last: 20) { nodes { number headRefOid isCrossRepository } } into${i}: pullRequests(baseRefName: ${quoted}, states: MERGED) { totalCount }`;
+  });
+  const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
+  const { repository } = gh("api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`).data;
+  return new Map(branches.map((branch, i) => [branch, { merged: repository[`from${i}`].nodes.filter((pr) => !pr.isCrossRepository), takesPrs: repository[`into${i}`].totalCount > 0 }]));
+};
+const bases = new Set(prs.flatMap((pr) => [pr.number, ...ancestors(pr.number)]).map((number) => baseOf.get(number)));
+bases.delete(defaultBranch);
+const mergedByBase = mergedPrs([...bases]);
+// PRs into a long-lived branch like develop aren't stacked on its release PR. A feature branch can be used for a
+// second PR too, but PRs rarely merged into it
+for (const [branch, { merged, takesPrs }] of mergedByBase) if (merged.length > 0 && takesPrs) prByHead.delete(branch);
+
 // The branch a PR, or the bottom of its stack, merges into
 const trunkOf = (number) => baseOf.get(ancestors(number).at(-1) ?? number);
 
@@ -144,6 +165,13 @@ sh("git", [
   ...prs.map((pr) => `+refs/pull/${pr.number}/head:refs/pr/${pr.number}`),
 ]);
 const trunkTip = new Map(trunks.map((name) => [name, git("rev-parse", `refs/remotes/${remote}/${name}`)]));
+
+// A merged parent's branch often stays, and merging a child into it never reaches the default branch. A branch
+// that merged more than once is long-lived, like develop
+const mergedTrunks = new Map();
+for (const [branch, { merged }] of mergedByBase) {
+  if (merged.length === 1 && merged[0].headRefOid === trunkTip.get(branch)) mergedTrunks.set(branch, merged[0].number);
+}
 
 // GitHub can stop moving a PR's head after a push, so compare it with the branch
 const stuck = prs.filter((pr) => !pr.isCrossRepository && heads.has(pr.headRefName) && heads.get(pr.headRefName) !== pr.headRefOid);
@@ -184,20 +212,30 @@ const perPr = await pool(prs, async (pr) => {
   return { trunk, trunkConflicts: await conflicts(tip, pr.headRefOid), behind: await behind(tip, pr.headRefOid), files: await changedFiles(tip, pr.headRefOid) };
 });
 
+// gh pr list cuts a PR's checks off at LISTED_CHECKS without saying so, and gh pr view reads them all
+const checksOf = await pool(prs, async (pr) => {
+  const listed = pr.statusCheckRollup ?? [];
+  if (listed.length < LISTED_CHECKS || (opts.only && !only.has(pr.number))) return listed;
+  const { status, stdout, stderr } = await shAsync("gh", ["pr", "view", String(pr.number), "--repo", repo, "--json", "statusCheckRollup"]);
+  if (status !== 0) fail(`couldn't read all the checks on #${pr.number}: ${stderr.trim()}`);
+  return JSON.parse(stdout).statusCheckRollup;
+});
+
 const info = new Map();
 for (const [index, pr] of prs.entries()) {
   const name = (check) => check.name ?? check.context;
   // A superseded run (canceled when a newer push started one) stays in the rollup; judge each check by its latest run
   const when = (check) => check.startedAt ?? check.completedAt ?? "";
   const latest = new Map();
-  for (const check of pr.statusCheckRollup ?? []) {
+  for (const check of checksOf[index]) {
     const key = `${check.workflowName ?? ""}/${name(check)}`;
     if (!latest.has(key) || when(check) > when(latest.get(key))) latest.set(key, check);
   }
   const checks = [...latest.values()];
   const failing = checks.filter((c) => ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"].includes(c.conclusion ?? c.state)).map(name);
   const pending = checks.filter((c) => (c.status && c.status !== "COMPLETED") || c.state === "PENDING" || c.state === "EXPECTED").map(name);
-  info.set(pr.number, { pr, parent: parentOf(pr.number), ...perPr[index], failing, pending });
+  const parent = parentOf(pr.number);
+  info.set(pr.number, { pr, parent, mergedParent: parent ? undefined : mergedTrunks.get(pr.baseRefName), ...perPr[index], failing, pending });
 }
 
 // Pairwise: only PRs that share a file and merge into the same branch can conflict
@@ -238,6 +276,7 @@ writeFileSync(CACHE, JSON.stringify(opts.only ? { ...cache, ...used } : used));
 
 const title = (n) => `#${n} ${scope.get(n)?.title ?? ""}`.trimEnd();
 const others = `other open PRs${author === "any" ? "" : ` by ${author}`}${opts.bots ? "" : " (bots left out)"}`;
+const mergedBaseNote = (i) => `its base ${i.trunk} already merged in #${i.mergedParent}, so restack or retarget it before merging (unless ${i.trunk} is a long-lived branch)`;
 const lockfileNote = (n) => (lockfileCount.has(n) ? `, plus lockfile-only conflicts with ${lockfileCount.get(n)}` : "");
 
 if (opts.only) {
@@ -257,6 +296,7 @@ if (opts.only) {
     const state = [
       i.pr.isDraft && "draft",
       i.parent && `stacked on #${i.parent}`,
+      i.mergedParent && mergedBaseNote(i),
       i.gone ? `its base ${i.trunk} no longer exists` : i.trunkConflicts.length ? `conflicts with ${i.trunk} in ${i.trunkConflicts.join(", ")}` : `merges into ${i.trunk} (${i.behind} behind)`,
       i.failing.length && `failing: ${i.failing.join(", ")}`,
       i.pending.length && `running: ${i.pending.join(", ")}`,
@@ -268,7 +308,7 @@ if (opts.only) {
 }
 
 const all = [...info.values()];
-const ready = all.filter((i) => !i.pr.isDraft && !i.parent && !i.gone && i.trunkConflicts.length === 0 && i.failing.length === 0);
+const ready = all.filter((i) => !i.pr.isDraft && !i.parent && !i.mergedParent && !i.gone && i.trunkConflicts.length === 0 && i.failing.length === 0);
 // A stacked PR can merge cleanly into its parent while its chain conflicts with the base, so list each file at
 // the layer where it first conflicts
 const newTrunkConflicts = (i) => i.trunkConflicts.filter((file) => !info.get(i.parent)?.trunkConflicts.includes(file));
@@ -300,6 +340,7 @@ const lines = [
       const trunkNote = i.trunkConflicts.length ? `; with its parent it conflicts with ${i.trunk} in ${i.trunkConflicts.join(", ")}` : "";
       return `- ${chain}: ${i.pr.title}. Parent tip ${parentHead ? short(parentHead) : "unknown"}${trunkNote}`;
     }),
+    ...all.filter((i) => i.mergedParent).map((i) => `- ${title(i.pr.number)}: ${mergedBaseNote(i)}`),
     ...all.filter((i) => i.gone).map((i) => `- ${title(i.pr.number)}: based on ${i.pr.baseRefName}, which no longer exists (merged? then retarget it)`),
   ]),
   ...section(
@@ -309,6 +350,7 @@ const lines = [
       const chain = [...ancestors(i.pr.number).toReversed(), i.pr.number];
       return `- ${title(i.pr.number)}: ${newTrunkConflicts(i).join(", ")} (stacked: ${chain.map((n) => `#${n}`).join(" -> ")}; merge ${i.trunk} into #${chain[0]} and carry it up, resolving it here)`;
     }),
+    "If a PR's parent just squash-merged, run restack.mjs on it instead: the conflict can be with the parent's own changes.",
   ),
   ...section(
     "PR heads behind their branch (push a new commit, even an empty one, so GitHub catches up)",

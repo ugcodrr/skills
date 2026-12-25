@@ -10,10 +10,10 @@ Answer which worktrees, branches and leftover refs can go, with one command per 
 ## 1. Run the script
 
 ```sh
-node <this skill's folder>/scripts/sweep.mjs --all
+node <this skill's folder>/scripts/sweep.mjs
 ```
 
-It works from any checkout of the repo and deletes nothing. Each group shows its delete command and a row per item with the reason, except "Other refs", which other tools own and which get only a count. Without `--all` it prints only the groups. It exits 1 when something can go, 0 when nothing can, 2 when it couldn't check.
+It works from any checkout of the repo and deletes nothing. Each group shows its delete command and a row per item with the reason, except "Other refs", which other tools own and which get only a count. A group of branches or refs shows its first 10 rows, but its command takes the whole group, so give the full count when you ask. `--list <group>` prints every name the command takes, and `--all` prints every row, which gets very long in a big repo. The script exits 1 when something can go, 0 when nothing can, 2 when it couldn't check.
 
 Notes under the header say what could be wrong with the picture, such as a remote it couldn't reach. Do what they suggest (usually `git fetch --all`) and rerun before you trust the groups. If a problem remains, say so in the report.
 

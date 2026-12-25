@@ -9,7 +9,7 @@
 // else @me). For each PR with something waiting it writes .agents/review-replies/<n>.threads.md,
 // regenerated every run: unresolved review threads whose last word isn't the PR author's, and reviews and
 // top-level comments from others since the author last wrote, each with the diff hunk and the PR's commits
-// since. Bots are skipped unless their login is in "reviewBots" in .agents/review-replies.json.
+// since. Bots are skipped, even as a thread's last word, unless their login is in "reviewBots" in .agents/review-replies.json.
 // It removes the file of a checked PR with nothing waiting, and on a run without PR numbers, the file of
 // any PR that's no longer open.
 // Exits 0 when nothing is waiting, 1 when something is, 2 when gh or git failed.
@@ -115,10 +115,13 @@ await Promise.all(Array.from({ length: PARALLEL_QUERIES }, queryNext));
 
 const waitingOnAuthor = (pr) => {
   const me = pr.author.login;
-  const lastAuthor = (thread) => thread.comments.nodes.at(-1)?.author;
-
-  const threads = pr.reviewThreads.nodes.filter((t) => !t.isResolved && lastAuthor(t)?.login !== me && !isBot(lastAuthor(t)));
-  const waitingOnReviewer = pr.reviewThreads.nodes.filter((t) => !t.isResolved && lastAuthor(t)?.login === me).length;
+  // A bot can answer the reviewer within seconds, and that doesn't change whose turn it is
+  const open = pr.reviewThreads.nodes
+    .filter((thread) => !thread.isResolved)
+    .map((thread) => ({ ...thread, last: thread.comments.nodes.findLast(({ author }) => author?.login === me || !isBot(author)) }))
+    .filter(({ last }) => last);
+  const threads = open.filter(({ last }) => last.author.login !== me);
+  const waitingOnReviewer = open.length - threads.length;
 
   // The author's last written word anywhere on the PR; reviews and comments before it count as answered
   const mine =
@@ -170,8 +173,8 @@ for (const number of numbers) {
   ];
 
   threads.forEach((thread, i) => {
-    const [first, ...rest] = thread.comments.nodes;
-    const last = thread.comments.nodes.at(-1);
+    const { last } = thread;
+    const [first] = thread.comments.nodes;
     const where = thread.subjectType === "FILE" ? `\`${thread.path}\` (the whole file)` : `\`${thread.path}:${thread.line ?? thread.originalLine}\``;
     lines.push(
       `## T${i + 1} ${where}${thread.isOutdated ? " (outdated: the code moved since)" : ""}`,
@@ -180,7 +183,7 @@ for (const number of numbers) {
       "",
       ...(first.diffHunk.trim() ? ["```diff", ...first.diffHunk.split("\n").slice(-8), "```", ""] : []),
       ...thread.comments.nodes.flatMap((c) => [`**${c.author?.login ?? "ghost"}**, ${day(c.createdAt)}:`, "", quote(c.body), ""]),
-      `Commits to this file since ${rest.length ? "the last comment" : "the comment"}:${list(since(last.createdAt, thread.path))}`,
+      `Commits to this file since ${last.author.login} last commented:${list(since(last.createdAt, thread.path))}`,
       "",
     );
   });

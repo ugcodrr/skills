@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "visual-proof-")));
@@ -24,42 +24,19 @@ const env = {
 };
 const SCRIPTS = { "diff-proof": "diff-proof/scripts/diff-proof.mjs", "pr-visuals": "pr-visuals/scripts/pr-shots.mjs" };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+// The scripts exit 1 when they find a difference or a capture fails, so the tests read their output instead
 const run = (skill, cwd, args, extraEnv) =>
-  spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${SCRIPTS[skill]}`, import.meta.url)), "--out", "out", ...args], { cwd, env: { ...env, ...extraEnv }, encoding: "utf8" });
+  new Promise((resolve) => {
+    const script = fileURLToPath(new URL(`../skills/${SCRIPTS[skill]}`, import.meta.url));
+    execFile(process.execPath, [script, "--out", "out", ...args], { cwd, env: { ...env, ...extraEnv } }, (_error, stdout, stderr) => resolve({ stdout, stderr }));
+  });
 
 function write(path, text, mode) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text, { mode });
 }
 
-test("diff-proof compares numbers a double can't hold by their exact value", () => {
-  const cases = {
-    "long ids": ['{"id":1234567890123456789}', '{"id":1234567890123456780}', "`(whole)` 1234567890123456789 → 1234567890123456780"],
-    "one past 2^53": ['{"id":9007199254740993}', '{"id":9007199254740992}', "`(whole)` 9007199254740993 → 9007199254740992"],
-    "long decimals": ["[0.1234567890123456789]", "[0.1234567890123456780]", "1 of 1 items differ"],
-    overflow: ["[1e400]", "[null]", "1 of 1 items differ"],
-    "number to string": ['{"id":1234567890123456789}', '{"id":"1234567890123456789"}', '`(whole)` 1234567890123456789 → "1234567890123456789"'],
-    "digits in strings": ['{"s":"\\" 1234567890123456789"}', '{"s":"\\\\ 1234567890123456780"}', '`(whole)` "\\" 1234567890123456789" → "\\\\ 1234567890123456780"'],
-    spelling: ["[1e2, 1.50, 1000000000000000000000, 1234567890123456789]", "[100, 1.5, 1e21, 1234567890123456789.0]", "JSON identical (4 items)."],
-  };
-  const cwd = join(scratch, "json");
-  const names = Object.keys(cases);
-  names.forEach((name, i) => {
-    write(join(cwd, "base", `${i}.json`), cases[name][0]);
-    write(join(cwd, "head", `${i}.json`), cases[name][1]);
-  });
-  const probes = names.map((name, i) => ({ name, kind: "json", run: `cat ${i}.json` }));
-  probes.push({ name: "json file", kind: "files", run: 'cp 0.json "$DIFF_PROOF_OUT/ids.json"' });
-  write(join(cwd, ".agents/diff-proof.json"), JSON.stringify({ probes }));
-  const { stdout, stderr } = run("diff-proof", cwd, ["--base", "base", "--head", "head"]);
-  for (const name of names) {
-    const section = stdout.split(`## ${name}: `)[1]?.split("\n## ")[0] ?? stderr;
-    assert.ok(section.includes(cases[name][2]), `${name}: ${section}`);
-  }
-  assert.match(stdout, /`ids\.json`: 1 paths differ: `id` 1234567890123456789 → 1234567890123456780/);
-});
-
-// Captures fail on purpose: the tests below cover the checkouts and builds, which finish first
+// Captures fail on purpose: the tests cover the checkouts and builds, which finish first
 write(
   join(scratch, "pw/node_modules/playwright/index.js"),
   `exports.chromium = { launch: async () => ({ newContext: async () => { throw new Error("no browser here"); }, close: async () => {} }) };\n`,
@@ -96,41 +73,6 @@ function headBuild(skill, repoName) {
   return join(cache, folder, "head", "dist.txt");
 }
 
-for (const skill of Object.keys(SCRIPTS)) {
-  test(`${skill} --no-build rebuilds a worktree last built at another commit, and only then`, () => {
-    const name = `stale-${skill}`;
-    const repo = newRepo(name);
-    for (const branch of ["a", "b"]) {
-      git(repo, "switch", "-qc", branch, "main");
-      commit(repo, `branch ${branch}`);
-    }
-    const runHead = (...args) => run(skill, repo, ["--base", "main", "--head", ...args]);
-    runHead("a");
-    runHead("b");
-    const { stderr } = runHead("a", "--no-build");
-    const built = headBuild(skill, name);
-    assert.equal(readFileSync(built, "utf8"), "branch a\n");
-    assert.match(stderr, /building head despite --no-build/);
-    assert.doesNotMatch(stderr, /building base/);
-
-    writeFileSync(built, "rebuilt by hand\n");
-    assert.doesNotMatch(runHead("a", "--no-build").stderr, /building/);
-    assert.equal(readFileSync(built, "utf8"), "rebuilt by hand\n");
-  });
-}
-
-for (const skill of Object.keys(SCRIPTS)) {
-  test(`${skill} reads the main checkout's settings from a linked worktree`, () => {
-    const repo = newRepo(`linked-${skill}`);
-    const linked = join(scratch, `linked-${skill}-worktree`);
-    git(repo, "worktree", "add", "-q", "-b", "feat", linked);
-    commit(linked, "mine");
-    writeShots(linked);
-    run(skill, linked, ["--base", "main"]);
-    assert.ok(existsSync(join(linked, "dist.txt")), "the settings' build didn't run");
-  });
-}
-
 write(join(scratch, "bin/gh"), `#!/bin/sh\nprintf '%s' "$FAKE_PR"\n`, 0o755);
 
 /** A clone whose origin is a fork of the upstream repo, on a branch that adds one commit to `start` */
@@ -150,27 +92,91 @@ function newFork(name, { origin, upstream, start, upstreamName = "upstream" }) {
   return { repo, later: commits.later, env: { FAKE_PR: pr } };
 }
 
-function assertBase(skill, repo, args, expected, extraEnv) {
-  const { stdout, stderr } = run(skill, repo, args, extraEnv);
+async function assertBase(skill, repo, args, expected, extraEnv) {
+  const { stdout, stderr } = await run(skill, repo, args, extraEnv);
   const readme = join(repo, "out/README.md");
   const report = skill === "diff-proof" ? stdout : existsSync(readme) ? readFileSync(readme, "utf8") : "";
   const base = report.match(/^(?:- base: |Before: \S+ at )(\w+)/m)?.[1];
   assert.ok(base && expected.startsWith(base), `base ${base}, expected ${expected}\n${stderr}`);
 }
 
-for (const skill of Object.keys(SCRIPTS)) {
-  for (const [name, setup] of [
-    ["the fork's main is behind", { origin: "old", upstream: "later", start: "later" }],
-    ["the fork's main is ahead", { origin: "later", upstream: "old", start: "later" }],
-  ]) {
-    test(`${skill} compares with where the branch started when ${name}`, () => {
-      const { repo, later } = newFork(`${skill}-${setup.origin}`, setup);
-      assertBase(skill, repo, [], later);
+describe("diff-proof and pr-visuals", { concurrency: 4 }, () => {
+  test("diff-proof compares numbers a double can't hold by their exact value", async () => {
+    const cases = {
+      "long ids": ['{"id":1234567890123456789}', '{"id":1234567890123456780}', "`(whole)` 1234567890123456789 → 1234567890123456780"],
+      "one past 2^53": ['{"id":9007199254740993}', '{"id":9007199254740992}', "`(whole)` 9007199254740993 → 9007199254740992"],
+      "long decimals": ["[0.1234567890123456789]", "[0.1234567890123456780]", "1 of 1 items differ"],
+      overflow: ["[1e400]", "[null]", "1 of 1 items differ"],
+      "number to string": ['{"id":1234567890123456789}', '{"id":"1234567890123456789"}', '`(whole)` 1234567890123456789 → "1234567890123456789"'],
+      "digits in strings": ['{"s":"\\" 1234567890123456789"}', '{"s":"\\\\ 1234567890123456780"}', '`(whole)` "\\" 1234567890123456789" → "\\\\ 1234567890123456780"'],
+      spelling: ["[1e2, 1.50, 1000000000000000000000, 1234567890123456789]", "[100, 1.5, 1e21, 1234567890123456789.0]", "JSON identical (4 items)."],
+    };
+    const cwd = join(scratch, "json");
+    const names = Object.keys(cases);
+    names.forEach((name, i) => {
+      write(join(cwd, "base", `${i}.json`), cases[name][0]);
+      write(join(cwd, "head", `${i}.json`), cases[name][1]);
+    });
+    const probes = names.map((name, i) => ({ name, kind: "json", run: `cat ${i}.json` }));
+    probes.push({ name: "json file", kind: "files", run: 'cp 0.json "$DIFF_PROOF_OUT/ids.json"' });
+    write(join(cwd, ".agents/diff-proof.json"), JSON.stringify({ probes }));
+    const { stdout, stderr } = await run("diff-proof", cwd, ["--base", "base", "--head", "head"]);
+    for (const name of names) {
+      const section = stdout.split(`## ${name}: `)[1]?.split("\n## ")[0] ?? stderr;
+      assert.ok(section.includes(cases[name][2]), `${name}: ${section}`);
+    }
+    assert.match(stdout, /`ids\.json`: 1 paths differ: `id` 1234567890123456789 → 1234567890123456780/);
+  });
+
+  for (const skill of Object.keys(SCRIPTS)) {
+    test(`${skill} --no-build rebuilds a worktree last built at another commit, and only then`, async () => {
+      const name = `stale-${skill}`;
+      const repo = newRepo(name);
+      for (const branch of ["a", "b"]) {
+        git(repo, "switch", "-qc", branch, "main");
+        commit(repo, `branch ${branch}`);
+      }
+      const runHead = (...args) => run(skill, repo, ["--base", "main", "--head", ...args]);
+      await runHead("a");
+      await runHead("b");
+      const { stderr } = await runHead("a", "--no-build");
+      const built = headBuild(skill, name);
+      assert.equal(readFileSync(built, "utf8"), "branch a\n");
+      assert.match(stderr, /building head despite --no-build/);
+      assert.doesNotMatch(stderr, /building base/);
+
+      writeFileSync(built, "rebuilt by hand\n");
+      assert.doesNotMatch((await runHead("a", "--no-build")).stderr, /building/);
+      assert.equal(readFileSync(built, "utf8"), "rebuilt by hand\n");
     });
   }
-}
 
-test("pr-visuals takes a PR's base from the remote the PR lives on, whatever its name", () => {
-  const { repo, later, env: extraEnv } = newFork("named", { origin: "old", upstream: "later", start: "later", upstreamName: "acme" });
-  assertBase("pr-visuals", repo, ["--pr", "1"], later, extraEnv);
+  for (const skill of Object.keys(SCRIPTS)) {
+    test(`${skill} reads the main checkout's settings from a linked worktree`, async () => {
+      const repo = newRepo(`linked-${skill}`);
+      const linked = join(scratch, `linked-${skill}-worktree`);
+      git(repo, "worktree", "add", "-q", "-b", "feat", linked);
+      commit(linked, "mine");
+      writeShots(linked);
+      await run(skill, linked, ["--base", "main"]);
+      assert.ok(existsSync(join(linked, "dist.txt")), "the settings' build didn't run");
+    });
+  }
+
+  for (const skill of Object.keys(SCRIPTS)) {
+    for (const [name, setup] of [
+      ["the fork's main is behind", { origin: "old", upstream: "later", start: "later" }],
+      ["the fork's main is ahead", { origin: "later", upstream: "old", start: "later" }],
+    ]) {
+      test(`${skill} compares with where the branch started when ${name}`, async () => {
+        const { repo, later } = newFork(`${skill}-${setup.origin}`, setup);
+        await assertBase(skill, repo, [], later);
+      });
+    }
+  }
+
+  test("pr-visuals takes a PR's base from the remote the PR lives on, whatever its name", async () => {
+    const { repo, later, env: extraEnv } = newFork("named", { origin: "old", upstream: "later", start: "later", upstreamName: "acme" });
+    await assertBase("pr-visuals", repo, ["--pr", "1"], later, extraEnv);
+  });
 });
