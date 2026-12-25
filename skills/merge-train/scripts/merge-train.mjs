@@ -135,21 +135,24 @@ const ancestors = (number) => {
   return chain;
 };
 
-/** The merged PRs from each branch, forks' left out, from one query */
-const mergedFrom = (branches) => {
+/** For each branch, the merged PRs from it (forks' left out) and whether any merged into it, from one query */
+const mergedPrs = (branches) => {
   if (branches.length === 0) return new Map();
   const [owner, name] = repo.split("/");
-  const fields = branches.map((branch, i) => `b${i}: pullRequests(headRefName: ${JSON.stringify(branch)}, states: MERGED, last: 20) { nodes { number headRefOid isCrossRepository } }`);
+  const fields = branches.map((branch, i) => {
+    const quoted = JSON.stringify(branch);
+    return `from${i}: pullRequests(headRefName: ${quoted}, states: MERGED, last: 20) { nodes { number headRefOid isCrossRepository } } into${i}: pullRequests(baseRefName: ${quoted}, states: MERGED) { totalCount }`;
+  });
   const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
   const { repository } = gh("api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`).data;
-  return new Map(branches.map((branch, i) => [branch, repository[`b${i}`].nodes.filter((pr) => !pr.isCrossRepository)]));
+  return new Map(branches.map((branch, i) => [branch, { merged: repository[`from${i}`].nodes.filter((pr) => !pr.isCrossRepository), takesPrs: repository[`into${i}`].totalCount > 0 }]));
 };
 const bases = new Set(prs.flatMap((pr) => [pr.number, ...ancestors(pr.number)]).map((number) => baseOf.get(number)));
 bases.delete(defaultBranch);
-const mergedByBase = mergedFrom([...bases]);
-// A branch that merged before and has a PR open again is long-lived, like develop, and PRs into it aren't stacked
-// on its release PR
-for (const [branch, merged] of mergedByBase) if (merged.length > 0) prByHead.delete(branch);
+const mergedByBase = mergedPrs([...bases]);
+// PRs into a long-lived branch like develop aren't stacked on its release PR. A feature branch can be used for a
+// second PR too, but PRs rarely merged into it
+for (const [branch, { merged, takesPrs }] of mergedByBase) if (merged.length > 0 && takesPrs) prByHead.delete(branch);
 
 // The branch a PR, or the bottom of its stack, merges into
 const trunkOf = (number) => baseOf.get(ancestors(number).at(-1) ?? number);
@@ -166,7 +169,7 @@ const trunkTip = new Map(trunks.map((name) => [name, git("rev-parse", `refs/remo
 // A merged parent's branch often stays, and merging a child into it never reaches the default branch. A branch
 // that merged more than once is long-lived, like develop
 const mergedTrunks = new Map();
-for (const [branch, merged] of mergedByBase) {
+for (const [branch, { merged }] of mergedByBase) {
   if (merged.length === 1 && merged[0].headRefOid === trunkTip.get(branch)) mergedTrunks.set(branch, merged[0].number);
 }
 

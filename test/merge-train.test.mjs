@@ -29,15 +29,15 @@ for (const branch of ["parent", "child"]) {
 git("push", "-q", "origin", "main", "parent", "child", "child:refs/pull/2/head", "parent:refs/pull/9/head");
 const parentTip = git("rev-parse", "parent");
 
-/** What merge-train says about #2, whose base branch had `merged` as the heads of its merged PRs */
-function planFor({ base, merged = [], openParent = false, listedChecks = [], checks = listedChecks }) {
+/** What merge-train says about #2, whose base branch had `merged` as the heads of its merged PRs and took in `mergedInto` PRs */
+function planFor({ base, merged = [], mergedInto = 0, openParent = false, listedChecks = [], checks = listedChecks }) {
   const pr = { number: 2, title: "feat", author: { login: "me" }, headRefName: "child", baseRefName: base, headRefOid: git("rev-parse", "child"), isDraft: false, isCrossRepository: false, statusCheckRollup: listedChecks };
   const parent = { ...pr, number: 9, headRefName: "parent", baseRefName: "main", headRefOid: parentTip };
   const nodes = merged.map((headRefOid, i) => ({ number: i + 1, headRefOid, isCrossRepository: false }));
   const answers = {
     "repo view": { nameWithOwner: "acme/api", defaultBranchRef: { name: "main" } },
     "pr list": openParent ? [pr, parent] : [pr],
-    "api graphql": { data: { repository: { b0: { nodes } } } },
+    "api graphql": { data: { repository: { from0: { nodes }, into0: { totalCount: mergedInto } } } },
     "pr view": { statusCheckRollup: checks },
   };
   writeFileSync(join(bin, "gh"), `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify(answers)}[process.argv.slice(2, 4).join(" ")]));\n`, { mode: 0o755 });
@@ -59,5 +59,7 @@ test("merge-train doesn't send a PR into a branch that already merged", () => {
 
 test("merge-train stacks a PR on its base's open PR, but not on a long-lived branch's release PR", () => {
   assert.match(planFor({ base: "parent", openParent: true }), /stacked on #9; merges into main/);
-  assert.match(planFor({ base: "parent", openParent: true, merged: ["1".repeat(40)] }), /^#2 feat: merges into parent/);
+  assert.match(planFor({ base: "parent", openParent: true, merged: ["1".repeat(40)], mergedInto: 3 }), /^#2 feat: merges into parent/);
+  // A feature branch used for a second PR
+  assert.match(planFor({ base: "parent", openParent: true, merged: ["1".repeat(40)] }), /stacked on #9; merges into main/);
 });
