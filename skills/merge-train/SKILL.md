@@ -25,7 +25,7 @@ It only reads, apart from fetching each PR's head as `refs/pr/<n>`. It prints a 
 - `--check` says whether an existing plan is still current. Exit 1 means stale, so rerun the plan.
 - Plan while a parent PR is still open. The script remembers each child's parent for the restack.
 
-Know what "ready" covers: not a draft, not stacked, merges cleanly into its base, no failing check. Conflicts are tested only among the PRs in the plan, which are yours by default, so rerun with `--author any` before you say nothing else open conflicts. It doesn't cover approval, so check `gh pr view <n> --json reviewDecision` when that matters. It doesn't cover sense either: skim each diff for a change nothing uses yet or a button with nothing behind it. For two PRs that merge cleanly but break together, write a line in `.agents/merge-train/notes.md`, which the plan quotes.
+Know what "ready" covers: not a draft, not stacked on an open PR or on a branch that already merged, merges cleanly into its base, no failing check. Conflicts are tested only among the PRs in the plan, which are yours by default, so rerun with `--author any` before you say nothing else open conflicts. It doesn't cover approval, so check `gh pr view <n> --json reviewDecision` when that matters. It doesn't cover sense either: skim each diff for a change nothing uses yet or a button with nothing behind it. For two PRs that merge cleanly but break together, write a line in `.agents/merge-train/notes.md`, which the plan quotes.
 
 ## Carry a fix up a stack
 
@@ -47,7 +47,7 @@ Check that it's needed. If `git merge-tree --write-tree <base> <child>` is clean
 node <this skill's folder>/scripts/restack.mjs <child pr>
 ```
 
-It runs nothing. It lists the commits the child keeps, any it leaves out because the parent dropped them, and the commands, ending in a push pinned to the child's current head. Get the OK, then run them in order. Stop before the push if the log shows a commit the script didn't list, or if verify fails.
+It runs nothing. It lists the commits the child keeps, any it leaves out because the parent dropped them, and the commands, ending in a push pinned to the child's current head. Get the OK, then run them in order. Stop before the push if the log shows a commit the script didn't list, or if verify fails. After the push, move the local branch with the `rebase --onto` it prints for that, or the next commit there can't be pushed.
 
 Resolve a conflict file by file. Here "ours" is the branch you're moving onto. PRs stacked on the child need the same move afterwards, each with its own OK.
 
